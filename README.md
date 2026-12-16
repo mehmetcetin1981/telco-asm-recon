@@ -34,15 +34,31 @@ varyant (`recon_fast.py`) `httpx` ve `dnspython` kullanır.
 
 ## Kullanım
 
-Tek komutluk pipeline (önerilen):
+**İnteraktif mod** (önerilen başlangıç) — ülke seç, çıkan operatör listesinden seç, tara:
+
+```bash
+python recon.py -i
+# Ülke adı veya 2-harf ISO kodu (TR, FR, KW, DE, GB...): KW
+# 9 operatör bulundu:
+#   [  1] AS202414   CITRA Kuwait  (...)
+#   [  2] AS21050    Fast Telecommunications Company  (...)
+#   ...
+# Taranacak numara(lar) [örn: 1,3,5  veya 'all']: 2,8
+```
+
+> Ülke bazlı keşif PeeringDB'de `/org?country=XX` → `/net?org_id__in=...` yoluyla
+> yapılır (ülke adı COUNTRY_MAP'ten ya da doğrudan 2-harf ISO kodu olarak).
+
+Tek komutluk pipeline (doğrudan sorgu):
 
 ```bash
 python recon.py "<operatör veya ülke>" --max-ops 1 --max-subs 500
 ```
 
-Hızlı async varyant (büyük hedeflerde belirgin hızlanma):
+Hızlı async varyant (büyük hedeflerde belirgin hızlanma, interaktif mod `-i` de destekler):
 
 ```bash
+python recon_fast.py -i
 python recon_fast.py "<operatör veya ülke>" --dns-conc 100 --http-conc 80
 ```
 

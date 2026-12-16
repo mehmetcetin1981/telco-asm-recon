@@ -14,6 +14,7 @@ import argparse
 import csv
 import html
 import json
+import re
 from datetime import datetime, timezone
 
 import requests
@@ -36,13 +37,46 @@ def collect_candidates(report: list[dict]) -> list[dict]:
     return items
 
 
+def select_operators_interactive(verbose: bool = False):
+    """Ülke seç -> o ülkenin operatörlerini listele -> taranacak(lar)ı seç.
+    Döner: (etiket, seçili_operatör_listesi). Kullanıcının kendi terminalinde çalışır."""
+    engine = ReconEngine(verbose=verbose)
+    country = input("Ülke adı veya 2-harf ISO kodu (TR, FR, KW, DE, GB...): ").strip()
+    if not country:
+        return None, []
+    if not engine.resolve_country_code(country):
+        print(f"[not] '{country}' ülke olarak tanınmadı; operatör adı araması denenecek.")
+    print("Operatörler çekiliyor...")
+    ops = engine.find_operators_peeringdb(country)
+    if not ops:
+        print("Operatör bulunamadı.")
+        return country, []
+    ops.sort(key=lambda o: (o["name"] or "").lower())
+    print(f"\n{len(ops)} operatör bulundu:\n")
+    for i, o in enumerate(ops, 1):
+        print(f"  [{i:>3}] AS{str(o['asn']):<8} {o['name']}  ({o['website'] or '-'})")
+    sel = input("\nTaranacak numara(lar) [örn: 1,3,5  veya 'all']: ").strip().lower()
+    if sel in ("all", "hepsi", "*"):
+        chosen = ops
+    else:
+        idx = {int(x) for x in re.findall(r"\d+", sel)}
+        chosen = [o for i, o in enumerate(ops, 1) if i in idx]
+    print(f"Seçilen ({len(chosen)}): {', '.join(o['name'] for o in chosen) or '-'}\n")
+    return country, chosen
+
+
 def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
-                 probe_workers: int, do_probe: bool, verbose: bool) -> dict[str, str]:
+                 probe_workers: int, do_probe: bool, verbose: bool,
+                 operators: list[dict] | None = None) -> dict[str, str]:
     log = setup_logging(verbose)
     engine = ReconEngine(dns_workers=dns_workers, verbose=verbose)
-    operators = engine.find_operators_peeringdb(query)
-    log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
-    report = [engine.process_operator(op, max_subs) for op in operators[:max_ops]]
+    if operators is None:
+        operators = engine.find_operators_peeringdb(query)
+        log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
+        operators = operators[:max_ops]
+    else:
+        log.info("Seçili operatör: %d", len(operators))
+    report = [engine.process_operator(op, max_subs) for op in operators]
 
     candidates = collect_candidates(report)
     log.info("Toplam %d aday host (wildcard elendi).", len(candidates))
@@ -187,11 +221,21 @@ def main():
     p.add_argument("--dns-workers", type=int, default=40)
     p.add_argument("--probe-workers", type=int, default=30)
     p.add_argument("--no-probe", action="store_true", help="HTTP canlılık adımını atla (yalnız keşif)")
+    p.add_argument("-i", "--interactive", action="store_true",
+                   help="İnteraktif: ülke seç -> operatör listesinden seç -> tara")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
-    target = args.query or input("Operatör veya ülke girin: ")
-    run_pipeline(target, args.max_ops, args.max_subs, args.dns_workers,
-                 args.probe_workers, not args.no_probe, args.verbose)
+
+    if args.interactive or not args.query:
+        label, ops = select_operators_interactive(args.verbose)
+        if not ops:
+            print("Taranacak operatör seçilmedi, çıkılıyor.")
+            return
+        run_pipeline(label, args.max_ops, args.max_subs, args.dns_workers,
+                     args.probe_workers, not args.no_probe, args.verbose, operators=ops)
+    else:
+        run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
+                     args.probe_workers, not args.no_probe, args.verbose)
 
 
 if __name__ == "__main__":

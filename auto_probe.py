@@ -71,33 +71,52 @@ class ReconEngine:
     # ------------------------------------------------------------------ #
     # Operatör / ASN / prefix keşfi
     # ------------------------------------------------------------------ #
-    def find_operators_peeringdb(self, query: str) -> list[dict]:
-        q_clean = query.strip().lower()
-        country_code = COUNTRY_MAP.get(q_clean)
+    @staticmethod
+    def resolve_country_code(query: str) -> str | None:
+        """Sorgu bir ülkeyse ISO-2 kodunu döndürür (eşlemeden ya da 2-harf koddan)."""
+        q = query.strip()
+        code = COUNTRY_MAP.get(q.lower())
+        if not code and len(q) == 2 and q.isalpha():
+            code = q.upper()
+        return code
 
-        if country_code:
-            url = f"https://www.peeringdb.com/api/net?country={country_code}"
-        else:
-            url = f"https://www.peeringdb.com/api/net?name__contains={requests.utils.quote(query.strip())}"
+    @staticmethod
+    def _build_op(item: dict) -> dict | None:
+        if not item.get("asn"):
+            return None
+        return {
+            "peeringdb_id": item.get("id"),
+            "name": item.get("name"),
+            "aka": item.get("aka") or "",
+            "asn": int(item.get("asn")),
+            "website": item.get("website") or "",
+            "irr_as_set": item.get("irr_as_set") or "",
+            "info_type": item.get("info_type") or "",
+            "prefixes4_declared": item.get("info_prefixes4", 0),
+        }
 
-        payload = safe_get_json(self.session, url)
-        if not payload:
+    def _fetch_country_operators(self, country_code: str) -> list[dict]:
+        """
+        PeeringDB /net nesnesinde ülke alanı YOKTUR; bu yüzden ?country= filtresi
+        yoksayılır (tüm kayıtları döndürür). Doğru yol: önce /org?country=XX ile
+        kuruluşları, sonra /net?org_id__in=... ile onların ASN'lerini çekmek.
+        """
+        orgs = safe_get_json(self.session, f"https://www.peeringdb.com/api/org?country={country_code}")
+        org_data = (orgs or {}).get("data", [])
+        if not org_data:
             return []
+        ids = ",".join(str(o["id"]) for o in org_data if o.get("id"))
+        nets = safe_get_json(self.session, f"https://www.peeringdb.com/api/net?org_id__in={ids}")
+        return [op for item in (nets or {}).get("data", []) if (op := self._build_op(item))]
 
-        ops = []
-        for item in payload.get("data", []):
-            if item.get("asn"):
-                ops.append({
-                    "peeringdb_id": item.get("id"),
-                    "name": item.get("name"),
-                    "aka": item.get("aka") or "",
-                    "asn": int(item.get("asn")),
-                    "website": item.get("website") or "",
-                    "irr_as_set": item.get("irr_as_set") or "",
-                    "info_type": item.get("info_type") or "",
-                    "prefixes4_declared": item.get("info_prefixes4", 0),
-                })
-        return ops
+    def find_operators_peeringdb(self, query: str) -> list[dict]:
+        country_code = self.resolve_country_code(query)
+        if country_code:
+            return self._fetch_country_operators(country_code)
+
+        url = f"https://www.peeringdb.com/api/net?name__contains={requests.utils.quote(query.strip())}"
+        payload = safe_get_json(self.session, url)
+        return [op for item in (payload or {}).get("data", []) if (op := self._build_op(item))]
 
     def fetch_announced_prefixes(self, asn: int) -> dict:
         url = f"https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}"

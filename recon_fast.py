@@ -22,7 +22,8 @@ import dns.asyncresolver
 import httpx
 
 from auto_probe import DEFAULT_RELATED_ASNS, ReconEngine
-from recon import _write_csv, _write_dashboard, _write_json, collect_candidates
+from recon import (_write_csv, _write_dashboard, _write_json, collect_candidates,
+                   select_operators_interactive)
 from recon_common import setup_logging
 from recon_score import score_asset
 
@@ -106,17 +107,21 @@ async def aprobe_host(client, host: str, sem: asyncio.Semaphore) -> dict:
 # --------------------------------------------------------------------------- #
 # Pipeline
 # --------------------------------------------------------------------------- #
-async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose):
+async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose, operators=None):
     log = setup_logging(verbose)
     engine = ReconEngine(verbose=verbose)  # keşif için senkron (az sayıda çağrı)
-    operators = engine.find_operators_peeringdb(query)
-    log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
+    if operators is None:
+        operators = engine.find_operators_peeringdb(query)
+        log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
+        operators = operators[:max_ops]
+    else:
+        log.info("Seçili operatör: %d", len(operators))
 
     resolver = _make_resolver()
     dns_sem = asyncio.Semaphore(dns_conc)
     report = []
 
-    for op in operators[:max_ops]:
+    for op in operators:
         domain = engine.extract_root_domain(op["website"])
         log.info("-" * 60)
         log.info("Operatör: %s | AS%s | Domain: %s", op["name"], op["asn"], domain or "-")
@@ -211,11 +216,21 @@ def main():
     p.add_argument("--dns-conc", type=int, default=100, help="Eşzamanlı DNS sorgu sayısı")
     p.add_argument("--http-conc", type=int, default=80, help="Eşzamanlı HTTP bağlantı sayısı")
     p.add_argument("--no-probe", action="store_true")
+    p.add_argument("-i", "--interactive", action="store_true",
+                   help="İnteraktif: ülke seç -> operatör listesinden seç -> tara")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
-    target = args.query or input("Operatör veya ülke girin: ")
-    asyncio.run(_run(target, args.max_ops, args.max_subs, args.dns_conc,
-                     args.http_conc, not args.no_probe, args.verbose))
+
+    if args.interactive or not args.query:
+        label, ops = select_operators_interactive(args.verbose)
+        if not ops:
+            print("Taranacak operatör seçilmedi, çıkılıyor.")
+            return
+        asyncio.run(_run(label, args.max_ops, args.max_subs, args.dns_conc,
+                         args.http_conc, not args.no_probe, args.verbose, operators=ops))
+    else:
+        asyncio.run(_run(args.query, args.max_ops, args.max_subs, args.dns_conc,
+                         args.http_conc, not args.no_probe, args.verbose))
 
 
 if __name__ == "__main__":
