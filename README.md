@@ -81,16 +81,34 @@ python auto_probe.py "<sorgu>" --max-subs 500      # keşif -> auto_probe_v3_<so
 python check_http_live.py auto_probe_v3_<sorgu>.json --workers 30
 ```
 
+### Sürekli izleme (diff)
+
+Aynı hedefi düzenli aralıklarla tara (ör. haftalık, cron/Zamanlayıcı ile), sonra
+eski ve yeni çıktıları karşılaştır — iki tarama arasında **yeni açılan uçlar**,
+önem artışları ve yeni TLS hataları raporlanır:
+
+```bash
+python recon_diff.py recon_<sorgu>_hafta1.json recon_<sorgu>_hafta2.json --html diff.html
+```
+
+## Yapılandırma
+
+Anahtar kelimeler, ülke eşlemesi, grup-ASN ilişkileri ve skor ağırlıkları
+`config.yaml` ile kod değiştirmeden ayarlanır (dosya yoksa `recon_config.py`
+içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.yaml`.
+
 ## Mimari
 
 | Dosya | Sorumluluk |
 |-------|------------|
+| `recon_config.py` / `config.yaml` | Merkezi yapılandırma (kelimeler, ülke, ASN, skor ağırlıkları) |
 | `recon_common.py` | Merkezi HTTP session (retry/backoff), logging, thread-pool yardımcısı |
 | `auto_probe.py` | Operatör/ASN/prefix keşfi, subdomain toplama, wildcard eleme, ASN eşleme |
 | `check_http_live.py` | Eşzamanlı HTTP/HTTPS canlılık + TLS sertifika özeti |
 | `recon_score.py` | Pasif sinyallerden risk/öncelik skorlama |
-| `recon.py` | Uçtan uca pipeline + birleşik HTML dashboard |
+| `recon.py` | Uçtan uca pipeline + birleşik HTML dashboard (interaktif mod `-i`) |
 | `recon_fast.py` | Async (httpx + dnspython) hızlı varyant |
+| `recon_diff.py` | İki tarama arası fark / sürekli izleme |
 
 ## Skorlama notu
 

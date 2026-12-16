@@ -1,0 +1,42 @@
+# telco-asm-recon yapılandırması (opsiyonel)
+#
+# Bu dosyadaki anahtarlar, recon_config.py içindeki VARSAYILANLARIN üstüne biner
+# (derin birleştirme). Dosya silinirse tüm varsayılanlar geçerli olur.
+# Farklı bir yol için:  RECON_CONFIG=/yol/config.yaml python recon.py ...
+#
+# NOT: Bir listeyi burada verirsen varsayılan listenin TAMAMININ yerine geçer
+# (birleşmez). Bu yüzden api_keywords/country_map varsayılan haliyle iyi
+# çalışır; aşağıda yalnızca yaygın olarak özelleştirilen kısımlar açıktır.
+
+# --- Grup/iştirak ASN eşleştirmeleri ---------------------------------------
+# <ana_asn>: [<ilişkili_asn>, ...]
+# Bir holdingin ana ASN'i ile altyapı/iştirak ASN'lerini bağlar; böylece grup
+# varlıkları da "iç" (GRUP-ASN) sayılır. Hedefe özel; varsayılan boş.
+#   Örnek:
+#   related_asns:
+#     64500: [64501, 64502]
+related_asns: {}
+
+# --- Risk skorlama ağırlıkları ---------------------------------------------
+# Yalnız 'weights' alt-anahtarları değiştirilir; kelime grupları ve eşikler
+# varsayılandan gelir (özelleştirmek istersen recon_config.py'ye bak).
+score:
+  weights:
+    nonprod_exposed: 35      # dev/test/staging ortam internete açık
+    auth_portal: 20          # açık kimlik-doğrulama/yönetim portalı
+    sensitive_fn: 20         # ödeme/provizyon/b2b gibi hassas fonksiyon
+    status_200: 15           # 200 OK (kimlik doğrulaması görünmüyor)
+    cleartext_http: 15       # HTTP, HTTPS'e yönlendirilmiyor
+    tls_verify_error: 15     # expired/self-signed/hostname uyuşmazlığı
+    shadow_it: 5             # ana/grup ASN dışı (3. taraf/gölge BT)
+
+# --- Özelleştirmek istersen açıp düzenle -----------------------------------
+# api_keywords:            # API/servis işaret eden subdomain kelimeleri
+#   - api
+#   - dev
+#   - oauth
+#   - ...
+#
+# country_map:             # ülke adı -> ISO-2 kodu (2-harf kod zaten doğrudan çalışır)
+#   türkiye: TR
+#   fransa: FR

@@ -1,0 +1,83 @@
+"""
+Merkezi yapılandırma. Varsayılanlar burada tanımlıdır; çalışma dizinindeki
+(veya RECON_CONFIG ortam değişkeniyle verilen) `config.yaml` varsa üstüne biner.
+
+Böylece anahtar kelimeler, ülke eşlemesi, grup-ASN ilişkileri ve skor ağırlıkları
+kod değiştirmeden ayarlanabilir.
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+
+try:
+    import yaml
+except ImportError:  # yaml yoksa yalnız varsayılanlarla çalış
+    yaml = None
+
+DEFAULTS: dict = {
+    # API/servis işaret eden subdomain anahtar kelimeleri (öncelik + aday tespiti)
+    "api_keywords": [
+        "api", "apigw", "m-gw", "gw", "gateway",
+        "dev", "developer", "sandbox", "test", "stage", "staging", "preprod",
+        "open", "partner", "b2b", "m2m",
+        "portal", "sso", "oauth", "auth", "idm", "iam", "login",
+        "sdk", "connect", "prov", "provisioning",
+        "ws", "wss", "rest", "graphql", "grpc", "rpc",
+        "service", "services", "svc", "webhook", "callback",
+        "mobile", "pay", "payment", "billing", "iot", "sip", "ims",
+    ],
+    # Ülke adı -> ISO-2 kodu (2-harf kod doğrudan da verilebilir)
+    "country_map": {
+        "türkiye": "TR", "turkiye": "TR", "turkey": "TR",
+        "fransa": "FR", "france": "FR",
+        "kuveyt": "KW", "kuwait": "KW",
+        "bae": "AE", "dubai": "AE", "uae": "AE",
+        "almanya": "DE", "germany": "DE",
+        "ingiltere": "GB", "uk": "GB",
+    },
+    # Grup/iştirak ASN eşleştirmeleri: {ana_asn: [ilişkili_asn, ...]}  (varsayılan boş)
+    "related_asns": {},
+    # Risk skorlama
+    "score": {
+        "nonprod": ["dev", "test", "sandbox", "stage", "staging", "preprod", "uat", "qa", "demo"],
+        "auth": ["sso", "oauth", "auth", "idm", "iam", "login", "portal", "admin"],
+        "sensitive": ["pay", "payment", "billing", "prov", "provisioning", "b2b", "m2m", "partner"],
+        "weights": {
+            "nonprod_exposed": 35,
+            "auth_portal": 20,
+            "sensitive_fn": 20,
+            "status_200": 15,
+            "cleartext_http": 15,
+            "tls_verify_error": 15,
+            "shadow_it": 5,
+        },
+        # (eşik, etiket, css) — büyükten küçüğe
+        "bands": [[70, "YÜKSEK", "high"], [40, "ORTA", "med"], [15, "DÜŞÜK", "low"], [0, "BİLGİ", "info"]],
+    },
+}
+
+
+def _merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load_config(path: str | None = None) -> dict:
+    path = path or os.environ.get("RECON_CONFIG", "config.yaml")
+    p = pathlib.Path(path)
+    if yaml and p.exists():
+        try:
+            user = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+            return _merge(DEFAULTS, user)
+        except Exception:
+            pass
+    return dict(DEFAULTS)
+
+
+CONFIG = load_config()

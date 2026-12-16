@@ -25,32 +25,13 @@ from urllib.parse import urlparse
 import requests
 
 from recon_common import make_session, run_concurrent, safe_get_json, setup_logging
+from recon_config import CONFIG
 
-API_KEYWORDS = (
-    "api", "apigw", "m-gw", "gw", "gateway",
-    "dev", "developer", "sandbox", "test", "stage", "staging", "preprod",
-    "open", "partner", "b2b", "m2m",
-    "portal", "sso", "oauth", "auth", "idm", "iam", "login",
-    "sdk", "connect", "prov", "provisioning",
-    "ws", "wss", "rest", "graphql", "grpc", "rpc",
-    "service", "services", "svc", "webhook", "callback",
-    "mobile", "pay", "payment", "billing", "iot", "sip", "ims",
-)
-
-COUNTRY_MAP = {
-    "türkiye": "TR", "turkiye": "TR", "turkey": "TR",
-    "fransa": "FR", "france": "FR",
-    "kuveyt": "KW", "kuwait": "KW",
-    "bae": "AE", "dubai": "AE", "uae": "AE",
-    "almanya": "DE", "germany": "DE",
-    "ingiltere": "GB", "uk": "GB",
-}
-
-# Grup/ilişkili ASN eşleştirmeleri. Bir holdingin ana ASN'i ile iştirak/altyapı
-# ASN'lerini bağlar; böylece grup varlıkları da "iç" sayılır. Boş bırakıldı —
-# hedefe özel değerleri CLI (--related-asns) veya kendi yapılandırmanızla verin.
-# Örnek biçim: {<ana_asn>: [<ilişkili_asn>, ...]}
-DEFAULT_RELATED_ASNS: dict[int, list[int]] = {}
+# Yapılandırmadan (config.yaml üstüne biner) — bkz. recon_config.py
+API_KEYWORDS = tuple(CONFIG["api_keywords"])
+COUNTRY_MAP = CONFIG["country_map"]
+# Grup/ilişkili ASN eşleştirmeleri: {ana_asn: [ilişkili_asn, ...]} (config.yaml'dan)
+DEFAULT_RELATED_ASNS: dict[int, list[int]] = {int(k): v for k, v in CONFIG["related_asns"].items()}
 
 
 class ReconEngine:

@@ -9,16 +9,14 @@ bir saldırı yüzeyi envanterinde önce hangi varlığın inceleneceğini
 """
 from __future__ import annotations
 
-NONPROD = ("dev", "test", "sandbox", "stage", "staging", "preprod", "uat", "qa", "demo")
-AUTH = ("sso", "oauth", "auth", "idm", "iam", "login", "portal", "admin")
-SENSITIVE = ("pay", "payment", "billing", "prov", "provisioning", "b2b", "m2m", "partner")
+from recon_config import CONFIG
 
-SEVERITY_BANDS = [
-    (70, "YÜKSEK", "high"),
-    (40, "ORTA", "med"),
-    (15, "DÜŞÜK", "low"),
-    (0, "BİLGİ", "info"),
-]
+_SC = CONFIG["score"]
+NONPROD = tuple(_SC["nonprod"])
+AUTH = tuple(_SC["auth"])
+SENSITIVE = tuple(_SC["sensitive"])
+W = _SC["weights"]
+SEVERITY_BANDS = [tuple(b) for b in _SC["bands"]]
 
 
 def _band(score: int) -> tuple[str, str]:
@@ -53,22 +51,22 @@ def score_asset(sub: dict, live: dict | None) -> dict:
 
     # Non-prod ortam internete açık + canlı
     if any(k in sub_part for k in NONPROD):
-        score += 35
+        score += W["nonprod_exposed"]
         reasons.append("non-prod ortam internete açık")
 
     # Açık kimlik-doğrulama / yönetim portalı
     if any(k in sub_part for k in AUTH):
-        score += 20
+        score += W["auth_portal"]
         reasons.append("auth/yönetim portalı")
 
     # Hassas iş fonksiyonu
     if any(k in sub_part for k in SENSITIVE):
-        score += 20
+        score += W["sensitive_fn"]
         reasons.append("hassas iş fonksiyonu (ödeme/provizyon/b2b)")
 
     # HTTP 200 -> içerik kimlik doğrulaması olmadan servis ediliyor olabilir
     if https_status == 200 or http_status == 200:
-        score += 15
+        score += W["status_200"]
         reasons.append("200 OK (kimlik doğrulaması görünmüyor)")
     # 401/403 -> koruma VAR (riski azaltır, bilgi amaçlı)
     elif https_status in (401, 403) or http_status in (401, 403):
@@ -78,18 +76,18 @@ def score_asset(sub: dict, live: dict | None) -> dict:
     if isinstance(http_status, int) and http_status < 400:
         final = str(http.get("final_url", ""))
         if not final.startswith("https://"):
-            score += 15
+            score += W["cleartext_http"]
             reasons.append("cleartext HTTP (HTTPS'e yönlendirme yok)")
 
     # TLS doğrulama hatası (expired/self-signed/hostname mismatch)
     tls = live.get("tls") or {}
     if tls.get("verify_error"):
-        score += 15
+        score += W["tls_verify_error"]
         reasons.append(f"TLS doğrulama hatası: {tls['verify_error']}")
 
     # Ana ASN dışında (gölge BT / yanlış konumlanmış varlık sinyali)
     if sub.get("resolved_ips") and not sub.get("in_primary_asn") and not sub.get("in_related_asn"):
-        score += 5
+        score += W["shadow_it"]
         reasons.append("ana/grup ASN dışında (3. taraf/gölge BT)")
 
     score = min(score, 100)
