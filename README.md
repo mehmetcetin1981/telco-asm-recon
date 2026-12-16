@@ -1,0 +1,88 @@
+# telco-asm-recon
+
+Telekom operatörleri için **pasif OSINT / saldırı yüzeyi yönetimi (ASM)** keşif araç seti.
+PeeringDB ve RIPE üzerinden operatör/ASN eşlemesi yapar, sertifika şeffaflığı ve
+pasif DNS kaynaklarından alt alan adı toplar, varlıkları ASN sahipliğine göre
+sınıflandırır, HTTP/HTTPS canlılığını ve TLS durumunu ölçer ve dışarıdan
+gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
+
+> ⚠️ **Yasal/etik kullanım.** Bu araç yalnızca keşif ve sınıflandırma yapar;
+> hiçbir istismar (exploit), kaba kuvvet veya DoS içermez. Yalnızca **yetkili
+> olduğunuz** (sahibi olduğunuz ya da yazılı pentest kapsamındaki) varlıklarda
+> kullanın. Bulguları **sorumlu ifşa (responsible disclosure)** ile ilgili
+> kuruma iletin. Üretilen çıktı dosyaları gerçek hedef bilgisi içerebileceğinden
+> `.gitignore` ile versiyon kontrolünün dışında tutulur.
+
+## Özellikler
+
+- **Operatör/ASN keşfi** — PeeringDB (`name__contains` veya ülke koduyla), RIPEstat duyurulan prefix'ler.
+- **4 pasif subdomain kaynağı paralel** — crt.sh, HackerTarget, Anubis (jldc), RapidDNS. Her kaynak hata-izole: biri düşerse diğerleri çalışır.
+- **Wildcard DNS eleme** — rastgele host çözümlemesiyle wildcard tespit edilip sahte-pozitifler ayıklanır.
+- **ASN sınıflandırma** — her varlık `ANA-ASN` / `GRUP-ASN` / `DIŞ-CDN` olarak etiketlenir (grup ASN'leri `--related-asns` ile verilir).
+- **Eşzamanlı canlılık + TLS** — HTTP/HTTPS durum kodu, `Server`, sayfa başlığı, sertifika (CN, issuer, bitiş, doğrulama hatası).
+- **Pasif risk skorlama** — non-prod ortam açıkta, cleartext HTTP, TLS doğrulama hatası, açık auth portalı, gölge-BT gibi sinyallerden 0–100 skor ve YÜKSEK/ORTA/DÜŞÜK önceliklendirme.
+- **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard.
+
+## Kurulum
+
+```bash
+pip install -r requirements.txt
+```
+
+Python 3.10+ gerekir. Temel keşif yalnızca `requests` ile çalışır; hızlı async
+varyant (`recon_fast.py`) `httpx` ve `dnspython` kullanır.
+
+## Kullanım
+
+Tek komutluk pipeline (önerilen):
+
+```bash
+python recon.py "<operatör veya ülke>" --max-ops 1 --max-subs 500
+```
+
+Hızlı async varyant (büyük hedeflerde belirgin hızlanma):
+
+```bash
+python recon_fast.py "<operatör veya ülke>" --dns-conc 100 --http-conc 80
+```
+
+Yalnız keşif (HTTP yoklaması olmadan):
+
+```bash
+python recon.py "<operatör veya ülke>" --no-probe
+```
+
+Grup/iştirak ASN'lerini ilişkilendirme:
+
+```bash
+python recon.py "<operatör>" --related-asns 65001 65002
+```
+
+Modülleri tek tek de çalıştırabilirsiniz:
+
+```bash
+python auto_probe.py "<sorgu>" --max-subs 500      # keşif -> auto_probe_v3_<sorgu>.json
+python check_http_live.py auto_probe_v3_<sorgu>.json --workers 30
+```
+
+## Mimari
+
+| Dosya | Sorumluluk |
+|-------|------------|
+| `recon_common.py` | Merkezi HTTP session (retry/backoff), logging, thread-pool yardımcısı |
+| `auto_probe.py` | Operatör/ASN/prefix keşfi, subdomain toplama, wildcard eleme, ASN eşleme |
+| `check_http_live.py` | Eşzamanlı HTTP/HTTPS canlılık + TLS sertifika özeti |
+| `recon_score.py` | Pasif sinyallerden risk/öncelik skorlama |
+| `recon.py` | Uçtan uca pipeline + birleşik HTML dashboard |
+| `recon_fast.py` | Async (httpx + dnspython) hızlı varyant |
+
+## Skorlama notu
+
+Skorlar **yalnızca dışarıdan gözlemlenebilen** sinyallere dayanır ve bir
+varlığın zafiyetli olduğunu **kanıtlamaz** — hangi varlığın önce inceleneceğini
+belirleyen bir önceliklendirmedir. `401/403` gibi erişim kontrolü sinyalleri
+skoru düşürür.
+
+## Lisans
+
+MIT

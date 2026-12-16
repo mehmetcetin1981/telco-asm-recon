@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.env
+
+# -------------------------------------------------------------------
+# TARAMA ÇIKTILARI — asla commit edilmez.
+# Bunlar gerçek hedeflere ait bulgular içerir (çözülen hostlar, IP'ler,
+# açık uçlar). Sorumlu ifşa gereği repoya girmemeli.
+# -------------------------------------------------------------------
+recon_*.json
+recon_*.csv
+recon_*.html
+auto_probe_*.json
+auto_probe_*.csv
+auto_probe_*.html
+*_live.json
+*_live.csv
+
+# Yerel notlar / taslaklar
+*.txt
+!requirements.txt

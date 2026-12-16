@@ -1,0 +1,222 @@
+"""
+Hızlı async ASM pipeline — dnspython (async DNS) + httpx (async HTTP/2).
+
+recon.py ile aynı çıktıyı üretir ama DNS çözümleme ve HTTP canlılık adımları
+asyncio ile yürütülür; thread havuzuna göre yüzlerce hedefte belirgin hızlanma
+sağlar. Keşif (PeeringDB/RIPE/subdomain kaynakları) ve rapor yazımı için mevcut
+senkron modüller yeniden kullanılır.
+
+Bağımlılık: pip install httpx dnspython  (requirements.txt içinde)
+Kullanım  : python recon_fast.py "<operatör veya ülke>" --max-subs 500
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import ipaddress
+import random
+import re
+import string
+
+import dns.asyncresolver
+import httpx
+
+from auto_probe import DEFAULT_RELATED_ASNS, ReconEngine
+from recon import _write_csv, _write_dashboard, _write_json, collect_candidates
+from recon_common import setup_logging
+from recon_score import score_asset
+
+TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+# --------------------------------------------------------------------------- #
+# Async DNS
+# --------------------------------------------------------------------------- #
+def _make_resolver(timeout: float = 4.0) -> dns.asyncresolver.Resolver:
+    r = dns.asyncresolver.Resolver()
+    r.lifetime = timeout
+    r.timeout = timeout
+    return r
+
+
+async def aresolve(resolver, host: str, sem: asyncio.Semaphore) -> tuple[str, list[str]]:
+    ips: set[str] = set()
+    async with sem:
+        for rdtype in ("A", "AAAA"):
+            try:
+                ans = await resolver.resolve(host, rdtype)
+                ips.update(rr.to_text() for rr in ans)
+            except Exception:
+                pass
+    return host, sorted(ips)
+
+
+async def detect_wildcard(resolver, domain: str, sem, samples: int = 3) -> set[str]:
+    wildcard: set[str] = set()
+    for _ in range(samples):
+        rnd = "".join(random.choices(string.ascii_lowercase + string.digits, k=20))
+        _, ips = await aresolve(resolver, f"{rnd}.{domain}", sem)
+        wildcard |= set(ips)
+    return wildcard
+
+
+# --------------------------------------------------------------------------- #
+# Async HTTP probe (httpx)
+# --------------------------------------------------------------------------- #
+async def _probe_scheme(client: httpx.AsyncClient, scheme: str, host: str) -> dict:
+    url = f"{scheme}://{host}"
+    try:
+        resp = await client.head(url)
+        if resp.status_code in (405, 501):
+            resp = await client.get(url)
+        title = ""
+        try:
+            async with client.stream("GET", url) as sresp:
+                async for chunk in sresp.aiter_bytes():
+                    m = TITLE_RE.search(chunk.decode("utf-8", "ignore"))
+                    title = m.group(1).strip()[:120] if m else ""
+                    break
+        except Exception:
+            pass
+        return {"status": resp.status_code, "final_url": str(resp.url),
+                "server": resp.headers.get("Server", ""), "title": title}
+    except httpx.ConnectTimeout:
+        return {"status": "TIMEOUT", "error": "ConnectTimeout"}
+    except (httpx.ConnectError, httpx.TransportError) as exc:
+        msg = str(exc)
+        kind = "SSL_ERROR" if ("SSL" in msg or "certificate" in msg.lower()) else "CONN_ERROR"
+        return {"status": kind, "error": msg[:100]}
+    except Exception as exc:
+        return {"status": "ERR", "error": str(exc)[:100]}
+
+
+async def aprobe_host(client, host: str, sem: asyncio.Semaphore) -> dict:
+    async with sem:
+        https = await _probe_scheme(client, "https", host)
+        http = await _probe_scheme(client, "http", host)
+    tls = None
+    if isinstance(https.get("status"), int):
+        # TLS özeti senkron grab_tls; event loop'u bloklamadan thread'de çalıştır
+        from check_http_live import grab_tls
+        tls = await asyncio.to_thread(grab_tls, host)
+    live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
+    return {"host": host, "live": live, "https": https, "http": http, "tls": tls}
+
+
+# --------------------------------------------------------------------------- #
+# Pipeline
+# --------------------------------------------------------------------------- #
+async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose):
+    log = setup_logging(verbose)
+    engine = ReconEngine(verbose=verbose)  # keşif için senkron (az sayıda çağrı)
+    operators = engine.find_operators_peeringdb(query)
+    log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
+
+    resolver = _make_resolver()
+    dns_sem = asyncio.Semaphore(dns_conc)
+    report = []
+
+    for op in operators[:max_ops]:
+        domain = engine.extract_root_domain(op["website"])
+        log.info("-" * 60)
+        log.info("Operatör: %s | AS%s | Domain: %s", op["name"], op["asn"], domain or "-")
+
+        prefixes = engine.fetch_announced_prefixes(op["asn"])
+        p4 = [ipaddress.ip_network(c) for c in prefixes["ipv4"]]
+        p6 = [ipaddress.ip_network(c) for c in prefixes["ipv6"]]
+        related = sorted(set(DEFAULT_RELATED_ASNS.get(op["asn"], []) + engine.extra_related_asns))
+        rel_map = {}
+        for r_asn in related:
+            if r_asn == op["asn"]:
+                continue
+            rp = engine.fetch_announced_prefixes(r_asn)
+            rel_map[r_asn] = ([ipaddress.ip_network(c) for c in rp["ipv4"]],
+                              [ipaddress.ip_network(c) for c in rp["ipv6"]])
+
+        sub_results, per_source, errors, total = [], {}, [], 0
+        if domain:
+            raw, per_source, errors = engine.fetch_all_subdomains(domain)
+            total = len(raw)
+            for e in errors:
+                log.warning("  [!] %s", e)
+            ordered = engine.prioritize_subdomains(raw, domain)[:max_subs]
+            log.info("Subdomain: %d bulundu (%s) | %d analiz (async DNS, eşzamanlılık=%d)",
+                     total, ", ".join(f"{k}:{v}" for k, v in per_source.items()) or "-",
+                     len(ordered), dns_conc)
+
+            wildcard = await detect_wildcard(resolver, domain, dns_sem)
+            if wildcard:
+                log.warning("  [!] Wildcard DNS: %s", ", ".join(sorted(wildcard)))
+
+            results = await asyncio.gather(*(aresolve(resolver, h, dns_sem) for h in ordered))
+            resolved_map = dict(results)
+            for host in ordered:
+                sub_results.append(engine.analyze_subdomain(
+                    host, domain, p4, p6, rel_map, resolved_map.get(host, []), wildcard))
+
+        api = [s for s in sub_results if s["is_api_candidate"] and not s["is_wildcard"]]
+        report.append({
+            "operator": op, "related_asns": related, "root_domain": domain,
+            "summary": {
+                "total_subdomains_discovered": total, "subdomains_analyzed": len(sub_results),
+                "resolved_subdomains": sum(1 for s in sub_results if s["resolved_ips"]),
+                "wildcard_subdomains": sum(1 for s in sub_results if s["is_wildcard"]),
+                "primary_asn_matches": sum(1 for s in sub_results if s["in_primary_asn"]),
+                "related_asn_matches": sum(1 for s in sub_results if s["in_related_asn"]),
+                "api_candidates_count": len(api), "sources": per_source,
+            },
+            "prefixes": prefixes, "subdomain_errors": errors,
+            "subdomains_analyzed": sub_results, "api_candidates": api,
+        })
+
+    candidates = collect_candidates(report)
+    log.info("Toplam %d aday host (wildcard elendi).", len(candidates))
+
+    live_by_host = {}
+    if do_probe:
+        hosts = sorted({c["sub"]["host"] for c in candidates if c["sub"]["resolved_ips"]})
+        log.info("%d host async HTTP/HTTPS + TLS yoklanıyor (eşzamanlılık=%d)...", len(hosts), http_conc)
+        http_sem = asyncio.Semaphore(http_conc)
+        limits = httpx.Limits(max_connections=http_conc, max_keepalive_connections=http_conc)
+        timeout = httpx.Timeout(6.0, connect=6.0)
+        async with httpx.AsyncClient(verify=False, follow_redirects=True, http2=False,
+                                     limits=limits, timeout=timeout,
+                                     headers={"User-Agent": "Mozilla/5.0"}) as client:
+            probes = await asyncio.gather(*(aprobe_host(client, h, http_sem) for h in hosts))
+        live_by_host = {p["host"]: p for p in probes}
+
+    scored = []
+    for c in candidates:
+        live = live_by_host.get(c["sub"]["host"])
+        scored.append({**c, "live": live, "risk": score_asset(c["sub"], live)})
+    scored.sort(key=lambda x: (-x["risk"]["score"], x["sub"]["host"]))
+
+    hi = sum(1 for x in scored if x["risk"]["severity"] == "YÜKSEK")
+    md = sum(1 for x in scored if x["risk"]["severity"] == "ORTA")
+    log.info("Skorlama: YÜKSEK=%d ORTA=%d (toplam %d)", hi, md, len(scored))
+
+    base = f"recon_{query.strip().lower().replace(' ', '_')}"
+    paths = {"json": _write_json(query, report, scored, base + ".json"),
+             "csv": _write_csv(scored, base + ".csv"),
+             "html": _write_dashboard(query, report, scored, base + ".html")}
+    log.info("Tamamlandı. Çıktılar: %s", " | ".join(paths.values()))
+    return paths
+
+
+def main():
+    p = argparse.ArgumentParser(description="Hızlı async Telekom ASM pipeline (httpx + dnspython)")
+    p.add_argument("query", nargs="?", help="Operatör veya ülke adı")
+    p.add_argument("--max-ops", type=int, default=10)
+    p.add_argument("--max-subs", type=int, default=500)
+    p.add_argument("--dns-conc", type=int, default=100, help="Eşzamanlı DNS sorgu sayısı")
+    p.add_argument("--http-conc", type=int, default=80, help="Eşzamanlı HTTP bağlantı sayısı")
+    p.add_argument("--no-probe", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true")
+    args = p.parse_args()
+    target = args.query or input("Operatör veya ülke girin: ")
+    asyncio.run(_run(target, args.max_ops, args.max_subs, args.dns_conc,
+                     args.http_conc, not args.no_probe, args.verbose))
+
+
+if __name__ == "__main__":
+    main()
