@@ -296,13 +296,27 @@ function render(res){
 </script></body></html>"""
 
 
+def _serve(port: int) -> ThreadingHTTPServer | None:
+    """İstenen portu dener; doluysa sonraki birkaç portu dener."""
+    for p in range(port, port + 20):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", p), Handler)
+        except OSError:
+            print(f"[!] {p} dolu, sonraki deneniyor...")
+    return None
+
+
 def main():
     p = argparse.ArgumentParser(description="telco-asm-recon web panel (yalnız 127.0.0.1)")
     p.add_argument("--port", type=int, default=8765)
     args = p.parse_args()
     _install_log_bridge()
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"[*] Web panel: http://127.0.0.1:{args.port}  (durdurmak için Ctrl+C)")
+    srv = _serve(args.port)
+    if srv is None:
+        print("[x] Boş port bulunamadı (8765–8784 arası dolu). --port ile başka bir değer verin.")
+        return
+    actual = srv.server_address[1]
+    print(f"[*] Web panel: http://127.0.0.1:{actual}  (durdurmak için Ctrl+C)")
     print("[*] Yalnız localhost'a bağlı — ağa açık değil.")
     try:
         srv.serve_forever()
