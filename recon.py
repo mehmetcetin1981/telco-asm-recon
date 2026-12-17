@@ -67,9 +67,10 @@ def select_operators_interactive(verbose: bool = False):
 
 def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                 probe_workers: int, do_probe: bool, verbose: bool,
-                operators: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+                operators: list[dict] | None = None, cancel_event=None) -> tuple[list[dict], list[dict]]:
     """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
-    Web panel ve CLI pipeline'ı bu çekirdeği paylaşır."""
+    Web panel ve CLI pipeline'ı bu çekirdeği paylaşır.
+    cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur."""
     log = setup_logging(verbose)
     engine = ReconEngine(dns_workers=dns_workers, verbose=verbose)
     if operators is None:
@@ -78,20 +79,27 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
         operators = operators[:max_ops]
     else:
         log.info("Seçili operatör: %d", len(operators))
-    report = [engine.process_operator(op, max_subs) for op in operators]
+
+    report = []
+    for op in operators:
+        if cancel_event is not None and cancel_event.is_set():
+            log.info("Tarama iptal edildi (operatör sırası).")
+            break
+        report.append(engine.process_operator(op, max_subs, cancel_event=cancel_event))
 
     candidates = collect_candidates(report)
     log.info("Toplam %d aday host (wildcard elendi).", len(candidates))
 
     live_by_host: dict[str, dict] = {}
-    if do_probe:
+    if do_probe and not (cancel_event is not None and cancel_event.is_set()):
         hosts = sorted({c["sub"]["host"] for c in candidates if c["sub"]["resolved_ips"]})
         log.info("%d çözülen host HTTP/HTTPS + TLS yönünden yoklanıyor (%d işçi)...",
                  len(hosts), probe_workers)
         requests.packages.urllib3.disable_warnings()
         session = make_session(retries=2, backoff=0.5, pool_size=probe_workers * 2)
         for res in run_concurrent(lambda h: probe_host(session, h), hosts,
-                                  max_workers=probe_workers, desc="probe", logger=log):
+                                  max_workers=probe_workers, desc="probe", logger=log,
+                                  cancel_event=cancel_event):
             live_by_host[res["host"]] = res
 
     scored = []

@@ -314,7 +314,7 @@ class ReconEngine:
     # ------------------------------------------------------------------ #
     # Ana akış
     # ------------------------------------------------------------------ #
-    def process_operator(self, op: dict, max_subdomains: int) -> dict:
+    def process_operator(self, op: dict, max_subdomains: int, cancel_event=None) -> dict:
         asn, name = op["asn"], op["name"]
         domain = self.extract_root_domain(op["website"])
         self.log.info("-" * 60)
@@ -357,6 +357,7 @@ class ReconEngine:
             for host, ips in run_concurrent(
                 lambda h: (h, self.resolve_host(h)), ordered,
                 max_workers=self.dns_workers, desc="DNS", logger=self.log,
+                cancel_event=cancel_event,
             ):
                 resolved_map[host] = ips
 

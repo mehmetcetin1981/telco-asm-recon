@@ -102,11 +102,15 @@ def run_concurrent(
     max_workers: int = 20,
     desc: str | None = None,
     logger: logging.Logger | None = None,
+    cancel_event=None,
 ) -> Iterator[R]:
     """
     func'ı items üzerinde thread pool ile çalıştırır, sonuçları
     tamamlandıkça (sırasız) üretir. İstisnalar yutulmaz; func kendi
     içinde yakalamalı. None dönen sonuçlar atlanır.
+
+    cancel_event verilirse (threading.Event) ve set edilirse; bekleyen görevler
+    iptal edilir ve döngü erken sonlanır (çalışmakta olanlar biter).
     """
     items = list(items)
     if not items:
@@ -117,6 +121,12 @@ def run_concurrent(
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         futures = {pool.submit(func, it): it for it in items}
         for fut in as_completed(futures):
+            if cancel_event is not None and cancel_event.is_set():
+                for f in futures:
+                    f.cancel()
+                if logger:
+                    logger.info("  %s: iptal edildi (%d/%d)", desc or "görev", done, total)
+                break
             done += 1
             try:
                 result = fut.result()

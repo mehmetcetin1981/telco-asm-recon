@@ -56,6 +56,7 @@ def _run_job(job_id: str, params: dict):
     label = (params.get("label") or "tarama").strip() or "tarama"
     max_subs = int(params.get("max_subs", 300))
     probe = bool(params.get("probe", True))
+    cancel = job["cancel"]
 
     with _SCAN_LOCK:
         _CURRENT["log"] = job["log"]
@@ -63,23 +64,25 @@ def _run_job(job_id: str, params: dict):
             job["status"] = "running"
             report, scored = scan_assets(label, max_ops=10, max_subs=max_subs,
                                          dns_workers=40, probe_workers=30,
-                                         do_probe=probe, verbose=False, operators=operators)
+                                         do_probe=probe, verbose=False,
+                                         operators=operators, cancel_event=cancel)
             assets = build_slim_assets(report, scored)
-            base = f"recon_{label.lower().replace(' ', '_')}"
-            files = {
-                "json": _write_json(label, report, scored, base + ".json"),
-                "csv": _write_csv(scored, base + ".csv"),
-                "html": _write_dashboard(label, report, scored, base + ".html"),
-            }
             counts = {
                 "total": len(assets),
                 "high": sum(1 for a in assets if a["risk"]["severity"] == "YÜKSEK"),
                 "med": sum(1 for a in assets if a["risk"]["severity"] == "ORTA"),
                 "low": sum(1 for a in assets if a["risk"]["severity"] == "DÜŞÜK"),
             }
-            job["result"] = {"assets": assets, "counts": counts,
-                             "files": {k: Path(v).name for k, v in files.items()}}
-            job["status"] = "done"
+            files = {}
+            if not cancel.is_set():  # iptal edilen taramanın kısmi çıktısını dosyaya yazma
+                base = f"recon_{label.lower().replace(' ', '_')}"
+                files = {
+                    "json": Path(_write_json(label, report, scored, base + ".json")).name,
+                    "csv": Path(_write_csv(scored, base + ".csv")).name,
+                    "html": Path(_write_dashboard(label, report, scored, base + ".html")).name,
+                }
+            job["result"] = {"assets": assets, "counts": counts, "files": files}
+            job["status"] = "cancelled" if cancel.is_set() else "done"
         except Exception as exc:  # pragma: no cover
             job["status"] = "error"
             job["error"] = str(exc)
@@ -142,9 +145,22 @@ class Handler(BaseHTTPRequestHandler):
             if not params.get("operators"):
                 return self._json({"error": "operatör seçilmedi"}, 400)
             jid = uuid.uuid4().hex[:12]
-            JOBS[jid] = {"status": "queued", "log": [], "result": None}
+            JOBS[jid] = {"status": "queued", "log": [], "result": None,
+                         "cancel": threading.Event()}
             threading.Thread(target=_run_job, args=(jid, params), daemon=True).start()
             return self._json({"job_id": jid})
+        if u.path == "/api/cancel":
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                jid = json.loads(self.rfile.read(length) or b"{}").get("id", "")
+            except Exception:
+                jid = ""
+            job = JOBS.get(jid)
+            if not job:
+                return self._json({"error": "iş bulunamadı"}, 404)
+            job["cancel"].set()
+            job["log"].append("[*] Durdurma istendi — mevcut adım bitince duracak...")
+            return self._json({"ok": True})
         return self._json({"error": "bulunamadı"}, 404)
 
 
@@ -208,7 +224,10 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
  </div>
 
  <div class="panel" id="runPanel" style="display:none">
-  <div id="status" class="mut"></div>
+  <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+   <div id="status" class="mut"></div>
+   <button id="btnStop" class="sec" style="background:#7f1d1d">Durdur</button>
+  </div>
   <div id="log"></div>
  </div>
 
@@ -222,7 +241,7 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
 </main>
 <script>
 const $=s=>document.querySelector(s);
-let OPS=[];
+let OPS=[], CURJOB=null;
 const esc=s=>(s==null?'':String(s)).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 
 $('#btnOps').onclick=async()=>{
@@ -257,15 +276,27 @@ $('#btnScan').onclick=async()=>{
   const r=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const d=await r.json();
   if(d.error){$('#status').textContent='Hata: '+d.error;$('#btnScan').disabled=false;return;}
+  CURJOB=d.job_id; $('#btnStop').disabled=false; $('#btnStop').textContent='Durdur';
   poll(d.job_id);
+};
+
+$('#btnStop').onclick=async()=>{
+  if(!CURJOB)return;
+  $('#btnStop').disabled=true; $('#btnStop').textContent='Durduruluyor…';
+  await fetch('/api/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:CURJOB})});
 };
 
 async function poll(jid){
   const r=await fetch('/api/job?id='+jid); const d=await r.json();
   $('#log').textContent=(d.log||[]).join('\n'); $('#log').scrollTop=1e9;
   $('#status').textContent='Durum: '+d.status;
-  if(d.status==='done'){ render(d.result); $('#btnScan').disabled=false; return; }
-  if(d.status==='error'){ $('#status').textContent='Hata: '+(d.error||'bilinmiyor'); $('#btnScan').disabled=false; return; }
+  if(d.status==='done'||d.status==='cancelled'){
+    if(d.status==='cancelled') $('#status').textContent='Durum: iptal edildi (kısmi sonuç)';
+    if(d.result) render(d.result);
+    $('#btnScan').disabled=false; $('#btnStop').disabled=true; CURJOB=null; return;
+  }
+  if(d.status==='error'){ $('#status').textContent='Hata: '+(d.error||'bilinmiyor');
+    $('#btnScan').disabled=false; $('#btnStop').disabled=true; CURJOB=null; return; }
   setTimeout(()=>poll(jid),1500);
 }
 
