@@ -34,16 +34,33 @@ varyant (`recon_fast.py`) `httpx` ve `dnspython` kullanır.
 
 ## Kullanım
 
-**İnteraktif mod** (önerilen başlangıç) — ülke seç, çıkan operatör listesinden seç, tara:
+### Web panel (tarayıcıdan)
+
+Tek komutla, ek bağımlılık olmadan (yalnız stdlib) yerel bir panel açılır:
+
+```bash
+python webpanel.py          # http://127.0.0.1:8765
+```
+
+Tarayıcıda: ülke gir → operatörleri getir → listeden seç → **Taramayı başlat**.
+Canlı log akışı, bitince KPI'lı dashboard ve JSON/CSV/HTML indirme bağlantıları.
+
+> **Güvenlik:** Sunucu yalnızca `127.0.0.1`'e bağlanır (ağa açık değildir) ve
+> yalnız `recon_*.{json,csv,html}` dosyalarını sunar (path-traversal engellenir).
+> Bir keşif aracıdır; paylaşılan/erişime açık bir makinede çalıştırmayın.
+
+### CLI
+
+**İnteraktif mod** — ülke seç, çıkan operatör listesinden seç, tara:
 
 ```bash
 python recon.py -i
-# Ülke adı veya 2-harf ISO kodu (TR, FR, KW, DE, GB...): KW
-# 9 operatör bulundu:
-#   [  1] AS202414   CITRA Kuwait  (...)
-#   [  2] AS21050    Fast Telecommunications Company  (...)
+# Ülke adı veya 2-harf ISO kodu (TR, FR, KW, DE, GB...): <ülke>
+# N operatör bulundu:
+#   [  1] AS<xxxxx>   <Operatör Adı>   (<website>)
+#   [  2] AS<xxxxx>   <Operatör Adı>   (<website>)
 #   ...
-# Taranacak numara(lar) [örn: 1,3,5  veya 'all']: 2,8
+# Taranacak numara(lar) [örn: 1,3,5  veya 'all']: 1,2
 ```
 
 > Ülke bazlı keşif PeeringDB'de `/org?country=XX` → `/net?org_id__in=...` yoluyla
@@ -109,6 +126,7 @@ içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.ya
 | `recon.py` | Uçtan uca pipeline + birleşik HTML dashboard (interaktif mod `-i`) |
 | `recon_fast.py` | Async (httpx + dnspython) hızlı varyant |
 | `recon_diff.py` | İki tarama arası fark / sürekli izleme |
+| `webpanel.py` | Yerel web panel (stdlib `http.server`, `127.0.0.1`) |
 
 ## Skorlama notu
 

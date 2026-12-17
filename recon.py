@@ -65,9 +65,11 @@ def select_operators_interactive(verbose: bool = False):
     return country, chosen
 
 
-def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
-                 probe_workers: int, do_probe: bool, verbose: bool,
-                 operators: list[dict] | None = None) -> dict[str, str]:
+def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
+                probe_workers: int, do_probe: bool, verbose: bool,
+                operators: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+    """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
+    Web panel ve CLI pipeline'ı bu çekirdeği paylaşır."""
     log = setup_logging(verbose)
     engine = ReconEngine(dns_workers=dns_workers, verbose=verbose)
     if operators is None:
@@ -81,7 +83,6 @@ def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
     candidates = collect_candidates(report)
     log.info("Toplam %d aday host (wildcard elendi).", len(candidates))
 
-    # Canlılık probe'u (yalnız API adaylarını yoklamak yerine tüm çözülen adayları)
     live_by_host: dict[str, dict] = {}
     if do_probe:
         hosts = sorted({c["sub"]["host"] for c in candidates if c["sub"]["resolved_ips"]})
@@ -93,30 +94,21 @@ def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                                   max_workers=probe_workers, desc="probe", logger=log):
             live_by_host[res["host"]] = res
 
-    # Skorlama
     scored = []
     for c in candidates:
         live = live_by_host.get(c["sub"]["host"])
-        sc = score_asset(c["sub"], live)
-        scored.append({**c, "live": live, "risk": sc})
+        scored.append({**c, "live": live, "risk": score_asset(c["sub"], live)})
     scored.sort(key=lambda x: (-x["risk"]["score"], x["sub"]["host"]))
 
     hi = sum(1 for x in scored if x["risk"]["severity"] == "YÜKSEK")
     md = sum(1 for x in scored if x["risk"]["severity"] == "ORTA")
     log.info("Skorlama: YÜKSEK=%d ORTA=%d (toplam %d)", hi, md, len(scored))
-
-    base = f"recon_{query.strip().lower().replace(' ', '_')}"
-    paths = {
-        "json": _write_json(query, report, scored, base + ".json"),
-        "csv": _write_csv(scored, base + ".csv"),
-        "html": _write_dashboard(query, report, scored, base + ".html"),
-    }
-    log.info("Tamamlandı. Çıktılar: %s", " | ".join(paths.values()))
-    return paths
+    return report, scored
 
 
-def _write_json(query, report, scored, path) -> str:
-    slim = [{"operator": x["operator"], "asn": x["asn"], "host": x["sub"]["host"],
+def build_slim_assets(report: list[dict], scored: list[dict]) -> list[dict]:
+    """scored -> web/JSON için sadeleştirilmiş varlık listesi."""
+    return [{"operator": x["operator"], "asn": x["asn"], "host": x["sub"]["host"],
              "classification": ("WILDCARD" if x["sub"].get("is_wildcard")
                                 else "ANA-ASN" if x["sub"]["in_primary_asn"]
                                 else "GRUP-ASN" if x["sub"]["in_related_asn"]
@@ -124,6 +116,25 @@ def _write_json(query, report, scored, path) -> str:
              "resolved_ips": x["sub"]["resolved_ips"],
              "matched_keywords": x["sub"]["matched_keywords"],
              "risk": x["risk"], "live": x["live"]} for x in scored]
+
+
+def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
+                 probe_workers: int, do_probe: bool, verbose: bool,
+                 operators: list[dict] | None = None) -> dict[str, str]:
+    report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
+                                 probe_workers, do_probe, verbose, operators)
+    base = f"recon_{query.strip().lower().replace(' ', '_')}"
+    paths = {
+        "json": _write_json(query, report, scored, base + ".json"),
+        "csv": _write_csv(scored, base + ".csv"),
+        "html": _write_dashboard(query, report, scored, base + ".html"),
+    }
+    setup_logging(verbose).info("Tamamlandı. Çıktılar: %s", " | ".join(paths.values()))
+    return paths
+
+
+def _write_json(query, report, scored, path) -> str:
+    slim = build_slim_assets(report, scored)
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"query": query, "generated": datetime.now(timezone.utc).isoformat(),
                    "operators": [e["operator"] for e in report], "assets": slim}, f,
