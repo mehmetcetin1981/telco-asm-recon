@@ -1,10 +1,14 @@
 # telco-asm-recon
 
+![telco-asm-recon](cover.png)
+
 Telekom operatörleri için **pasif OSINT / saldırı yüzeyi yönetimi (ASM)** keşif araç seti.
 PeeringDB ve RIPE üzerinden operatör/ASN eşlemesi yapar, sertifika şeffaflığı ve
 pasif DNS kaynaklarından alt alan adı toplar, varlıkları ASN sahipliğine göre
 sınıflandırır, HTTP/HTTPS canlılığını ve TLS durumunu ölçer ve dışarıdan
 gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
+
+> 📝 **Metodoloji yazısı:** [Telekom Operatörlerinde Saldırı Yüzeyi: Pasif OSINT ile Dışarıdan Görünüm](https://www.linkedin.com/pulse/telekom-operat%C3%B6rlerinde-sald%C4%B1r%C4%B1-y%C3%BCzeyi-pasif-osint-ile-%C3%A7etin-8vqwf/) (LinkedIn)
 
 > ⚠️ **Yasal/etik kullanım.** Bu araç yalnızca keşif ve sınıflandırma yapar;
 > hiçbir istismar (exploit), kaba kuvvet veya DoS içermez. Yalnızca **yetkili
