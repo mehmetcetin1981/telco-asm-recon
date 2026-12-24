@@ -1,0 +1,16 @@
+.git
+.github
+__pycache__
+*.pyc
+.venv
+venv
+# tarama çıktıları (gerçek bulgu içerir)
+recon_*.json
+recon_*.csv
+recon_*.html
+auto_probe_*
+*_live.*
+api_discovery_*
+*.txt
+!requirements.txt
+!requirements-dev.txt

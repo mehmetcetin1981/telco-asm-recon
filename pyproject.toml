@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telco-asm-recon"
+version = "0.2.0"
+description = "Telekom operatörleri için pasif OSINT / saldırı yüzeyi (ASM) keşif araç seti"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Seyit Mehmet Çetin" }]
+keywords = ["osint", "asm", "attack-surface", "recon", "telecom", "security"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Security",
+    "Environment :: Console",
+]
+dependencies = [
+    "requests>=2.31",
+    "httpx[socks]>=0.27",
+    "dnspython>=2.6",
+    "PyYAML>=6.0",
+    "PySocks>=1.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/mehmetcetin1981/telco-asm-recon"
+Repository = "https://github.com/mehmetcetin1981/telco-asm-recon"
+
+[project.scripts]
+telco-asm-recon = "recon:main"
+telco-asm-panel = "webpanel:main"
+telco-asm-fast = "recon_fast:main"
+telco-asm-apidiscover = "api_discovery:main"
+telco-asm-live = "check_http_live:main"
+telco-asm-diff = "recon_diff:main"
+telco-asm-probe = "auto_probe:main"
+
+[tool.setuptools]
+py-modules = [
+    "recon", "recon_common", "recon_config", "recon_score", "recon_diff",
+    "recon_fast", "auto_probe", "check_http_live", "api_discovery", "webpanel",
+    "notify", "fingerprint",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

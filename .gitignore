@@ -6,6 +6,12 @@ __pycache__/
 venv/
 .env
 
+# Paketleme artefaktları
+build/
+dist/
+*.egg-info/
+*.whl
+
 # -------------------------------------------------------------------
 # TARAMA ÇIKTILARI — asla commit edilmez.
 # Bunlar gerçek hedeflere ait bulgular içerir (çözülen hostlar, IP'ler,

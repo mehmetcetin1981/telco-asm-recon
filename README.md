@@ -41,6 +41,25 @@ pip install -r requirements.txt
 Python 3.10+ gerekir. Temel keşif yalnızca `requests` ile çalışır; hızlı async
 varyant (`recon_fast.py`) `httpx` ve `dnspython` kullanır.
 
+### Paket olarak kurulum (konsol komutları)
+
+```bash
+pip install .            # ya da: pip install telco-asm-recon (yayımlanınca)
+telco-asm-recon "Türkiye" --max-ops 3     # = python recon.py ...
+telco-asm-panel                            # web panel
+telco-asm-apidiscover example.com          # pasif API keşfi
+# ayrıca: telco-asm-fast, telco-asm-live, telco-asm-diff, telco-asm-probe
+```
+
+### Docker
+
+```bash
+docker build -t telco-asm-recon .
+docker run --rm telco-asm-recon telco-asm-recon "Türkiye" --max-ops 3
+# Web panel (127.0.0.1'e bağlanır; host ağı gerekir):
+docker run --rm --network host telco-asm-recon telco-asm-panel
+```
+
 ## Kullanım
 
 ### Web panel (tarayıcıdan)
