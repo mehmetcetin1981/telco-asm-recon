@@ -27,3 +27,4 @@ api_discovery_*.html
 # Yerel notlar / taslaklar
 *.txt
 !requirements.txt
+!requirements-dev.txt
