@@ -29,6 +29,7 @@ gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
 - **Shodan InternetDB zenginleştirmesi** (pasif, anahtarsız) — çözülen her IP için Shodan'ın **zaten taradığı** açık portlar, etiketler ve bilinen CVE'ler okunur (biz port taraması **yapmayız**). Açık riskli port (RDP/SMB/DB/VNC…) ve bilinen CVE skoru yükseltir. `--no-shodan` ile kapatılır.
 - **Well-known dosya keşfi** (`--wellknown`) — her canlı host için `security.txt`, `robots.txt`, `sitemap.xml`, `llms.txt` okunur; **yeni host/alt alan adları**, ilginç yollar (robots `Disallow`) ve **sorumlu ifşa iletişim noktası** (security.txt) çıkarılır. (Crawler-amaçlı dosyalar; opt-in, Tor'dan da geçer.)
 - **Yönetici özeti raporu** (`report.py` / `--summary`) — paydaşa sunulabilir, yazdırılabilir (PDF) tek sayfalık özet: risk duruşu anlatısı, KPI'lar, öne çıkan sinyaller (API/doküman/panel/CVE) ve en öncelikli bulgular. Açık temalı, baskıya uygun; tarayıcıdan "Yazdır → PDF".
+- **Kalıcı envanter + zamanlı izleme** (`monitor.py` / `inventory.py`) — SQLite envanter her host'un **ilk/son görülme** zamanını ve bir **değişiklik günlüğünü** (yeni varlık, önem artışı, yeni canlı, yeni TLS hatası) tutar; `monitor.py` hedefi periyodik tarar ve **değişiklik çıkınca** otomatik bildirir. Tek seferlik taramayı **sürekli izleme platformuna** çevirir.
 - **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard. HTML raporlarda
   bulunan host ve endpoint'ler **tıklanabilir** (yeni sekmede açılır) ve her raporun
   üstünde **gelişmiş filtre/arama paneli** vardır (metin arama + select kutuları:
@@ -223,6 +224,26 @@ Varsayılanlar `config.yaml → alerts` altından da verilebilir (`slack_webhook
 cron (Linux/macOS) ya da Görev Zamanlayıcı (Windows) ile kurabilirsin; örn.
 haftalık `recon.py … --alert-slack …` veya baseline'a karşı `recon_diff.py … --alert-slack …`.
 
+### Kalıcı envanter + izleme platformu (`monitor.py` + `inventory.py`)
+
+Düz-dosya diff'in ötesinde, **SQLite tabanlı kalıcı envanter** her host'un
+**ilk/son görülme** zamanını, son önem/skor durumunu ve bir **değişiklik günlüğünü**
+(yeni varlık, önem artışı, yeni canlı, yeni TLS hatası, kaybolan varlık) tutar.
+`monitor.py` bir hedefi periyodik tarar, envantere işler ve **değişiklik çıkınca**
+otomatik bildirim gönderir — projeyi "tarama aracı"ndan **izleme platformuna** taşır.
+
+```bash
+# Tek tur (Windows Görev Zamanlayıcı / cron için ideal)
+python monitor.py --country TR --once --alert-slack https://hooks.slack.com/services/XXX
+
+# Kendi döngüsünde, her 24 saatte bir, Turkcell operatörleri, Tor üzerinden
+python monitor.py --country TR --operator turkcell --interval 86400 --tor --alert-slack ...
+```
+
+İlk turda tam tarama özeti, sonraki turlarda **yalnız değişiklik** bildirilir.
+Envanter hedef (`--label`, varsayılan ülke) bazında ayrı tutulur; DB yolu
+`--db` ya da `config.yaml → monitor.db`. (DB gerçek bulgu içerir → `.gitignore`'da.)
+
 ## Anonimlik (Tor / proxy)
 
 Kaynak IP'yi gizlemek için **tüm trafiği Tor'dan** (ya da kendi proxy'nizden)
@@ -275,6 +296,8 @@ içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.ya
 | `recon.py` | Uçtan uca pipeline + birleşik HTML dashboard (interaktif mod `-i`) |
 | `recon_fast.py` | Async (httpx + dnspython) hızlı varyant |
 | `recon_diff.py` | İki tarama arası fark / sürekli izleme |
+| `inventory.py` | SQLite kalıcı varlık envanteri + değişiklik günlüğü |
+| `monitor.py` | Zamanlı izleme: periyodik tarama + envanter + değişiklik bildirimi |
 | `notify.py` | Slack / webhook bildirimleri (tarama & diff) |
 | `fingerprint.py` | Teknoloji parmak izi (yönetim panelleri dahil) |
 | `wellknown.py` | Well-known dosya keşfi (security.txt/robots/sitemap/llms) |

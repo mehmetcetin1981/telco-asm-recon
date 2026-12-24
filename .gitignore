@@ -30,6 +30,12 @@ api_discovery_*.json
 api_discovery_*.csv
 api_discovery_*.html
 
+# SQLite envanter (gerçek bulgu içerir — asla commit edilmez)
+*.db
+*.sqlite
+*.sqlite3
+asm_inventory.db
+
 # Yerel notlar / taslaklar
 *.txt
 !requirements.txt

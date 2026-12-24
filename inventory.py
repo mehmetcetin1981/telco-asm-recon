@@ -1,0 +1,241 @@
+"""
+Varlık envanteri — SQLite tabanlı kalıcı ASM deposu.
+
+Her tarama diske düz dosya yazar; envanter ise taramalar ARASI kalıcılık sağlar:
+her host'un ilk/son görülme zamanı, son önem/skor durumu ve bir DEĞİŞİKLİK
+GÜNLÜĞÜ (yeni varlık, önem artışı, yeni canlı, yeni TLS hatası, kaybolan varlık).
+Böylece "bu host ne zaman ortaya çıktı?" ve "dün neyin önemi arttı?" soruları
+yanıtlanabilir — sürekli izlemenin (monitor.py) çekirdeği budur.
+
+Diff mantığı recon_diff.diff() ile paylaşılır (tek kaynak). Fonksiyonlar bir
+sqlite3 bağlantısı alır → `:memory:` ile ağsız birim testi kolay.
+
+Envanter hedef (label) bazında tutulur: aynı host farklı taramalarda (ülke/
+operatör kümesi) ayrı izlenebilir.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+
+from recon_diff import SEV_RANK, diff
+
+DEFAULT_DB = "asm_inventory.db"
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS scans (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    label       TEXT NOT NULL,
+    ts          TEXT NOT NULL,
+    total       INTEGER NOT NULL DEFAULT 0,
+    high        INTEGER NOT NULL DEFAULT 0,
+    med         INTEGER NOT NULL DEFAULT 0,
+    low         INTEGER NOT NULL DEFAULT 0,
+    added       INTEGER NOT NULL DEFAULT 0,
+    escalated   INTEGER NOT NULL DEFAULT 0,
+    params      TEXT
+);
+CREATE TABLE IF NOT EXISTS assets (
+    label           TEXT NOT NULL,
+    host            TEXT NOT NULL,
+    operator        TEXT,
+    asn             TEXT,
+    classification  TEXT,
+    severity        TEXT,
+    score           INTEGER NOT NULL DEFAULT 0,
+    live            INTEGER NOT NULL DEFAULT 0,
+    first_seen      TEXT NOT NULL,
+    last_seen       TEXT NOT NULL,
+    last_scan_id    INTEGER,
+    present         INTEGER NOT NULL DEFAULT 1,
+    data            TEXT,
+    PRIMARY KEY (label, host)
+);
+CREATE TABLE IF NOT EXISTS events (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    scan_id   INTEGER,
+    label     TEXT NOT NULL,
+    ts        TEXT NOT NULL,
+    host      TEXT NOT NULL,
+    type      TEXT NOT NULL,
+    detail    TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_events_label_ts ON events (label, ts);
+CREATE INDEX IF NOT EXISTS ix_assets_label ON assets (label);
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def connect(db_path: str = DEFAULT_DB) -> sqlite3.Connection:
+    """Bağlantı açar, şemayı (yoksa) oluşturur. `:memory:` test için uygundur."""
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(_SCHEMA)
+    conn.commit()
+    return conn
+
+
+def _sev(a: dict) -> str:
+    return (a.get("risk") or {}).get("severity", "BİLGİ")
+
+
+def _score(a: dict) -> int:
+    return (a.get("risk") or {}).get("score", 0)
+
+
+def _is_live(a: dict) -> bool:
+    live = a.get("live") or {}
+    return isinstance((live.get("https") or {}).get("status"), int) or \
+           isinstance((live.get("http") or {}).get("status"), int)
+
+
+def _prev_assets(conn: sqlite3.Connection, label: str) -> dict[str, dict]:
+    """Bu label için DEPODAKI mevcut varlık durumu (yeni tarama uygulanmadan önce)."""
+    rows = conn.execute(
+        "SELECT host, data FROM assets WHERE label=? AND present=1", (label,)
+    ).fetchall()
+    out: dict[str, dict] = {}
+    for r in rows:
+        try:
+            out[r["host"]] = json.loads(r["data"]) if r["data"] else {"host": r["host"]}
+        except (json.JSONDecodeError, TypeError):
+            out[r["host"]] = {"host": r["host"]}
+    return out
+
+
+def record_scan(conn: sqlite3.Connection, label: str, slim_assets: list[dict],
+                params: dict | None = None) -> dict:
+    """
+    Yeni bir taramayı envantere işler ve önceki duruma göre diff döndürür.
+
+    Döner: {"scan_id": int, "diff": <recon_diff.diff çıktısı>}
+    diff, notify_diff(...) ile doğrudan kullanılabilir (aynı şekil).
+    """
+    ts = _now()
+    old = _prev_assets(conn, label)
+    new = {a["host"]: a for a in slim_assets if a.get("host")}
+    d = diff(old, new)
+
+    total = len(new)
+    high = sum(1 for a in new.values() if _sev(a) == "YÜKSEK")
+    med = sum(1 for a in new.values() if _sev(a) == "ORTA")
+    low = sum(1 for a in new.values() if _sev(a) == "DÜŞÜK")
+
+    cur = conn.execute(
+        "INSERT INTO scans (label, ts, total, high, med, low, added, escalated, params) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (label, ts, total, high, med, low, d["counts"]["added"], d["counts"]["escalated"],
+         json.dumps(params or {}, ensure_ascii=False)),
+    )
+    scan_id = cur.lastrowid
+
+    # Varlıkları upsert et; önce hepsini "yok" işaretle, görülenleri geri aç.
+    conn.execute("UPDATE assets SET present=0 WHERE label=?", (label,))
+    for host, a in new.items():
+        sev, sc, live = _sev(a), _score(a), 1 if _is_live(a) else 0
+        data = json.dumps(a, ensure_ascii=False)
+        row = conn.execute(
+            "SELECT first_seen FROM assets WHERE label=? AND host=?", (label, host)
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE assets SET operator=?, asn=?, classification=?, severity=?, "
+                "score=?, live=?, last_seen=?, last_scan_id=?, present=1, data=? "
+                "WHERE label=? AND host=?",
+                (a.get("operator"), str(a.get("asn") or ""), a.get("classification"),
+                 sev, sc, live, ts, scan_id, data, label, host),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO assets (label, host, operator, asn, classification, severity, "
+                "score, live, first_seen, last_seen, last_scan_id, present, data) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)",
+                (label, host, a.get("operator"), str(a.get("asn") or ""),
+                 a.get("classification"), sev, sc, live, ts, ts, scan_id, data),
+            )
+
+    # Değişiklik günlüğü (kalıcı)
+    def _ev(host: str, typ: str, detail: str = ""):
+        conn.execute(
+            "INSERT INTO events (scan_id, label, ts, host, type, detail) VALUES (?,?,?,?,?,?)",
+            (scan_id, label, ts, host, typ, detail),
+        )
+
+    for a in d["added"]:
+        _ev(a.get("host", "?"), "new", f"{_sev(a)} {_score(a)}")
+    for e in d["escalated"]:
+        _ev(e["host"], "escalated", f"{e['from']}→{e['to']} ({e.get('score_from',0)}→{e.get('score_to',0)})")
+    for a in d["newly_live"]:
+        _ev(a.get("host", "?"), "newly_live", "")
+    for e in d["new_tls_err"]:
+        _ev(e["host"], "new_tls_err", (e.get("error") or "")[:120])
+    for a in d["removed"]:
+        _ev(a.get("host", "?"), "removed", "")
+
+    conn.commit()
+    return {"scan_id": scan_id, "diff": d}
+
+
+# --------------------------------------------------------------------------- #
+# Sorgular (CLI / panel / rapor)
+# --------------------------------------------------------------------------- #
+def list_scans(conn: sqlite3.Connection, label: str | None = None, limit: int = 50) -> list[dict]:
+    q = "SELECT * FROM scans"
+    args: tuple = ()
+    if label:
+        q += " WHERE label=?"
+        args = (label,)
+    q += " ORDER BY id DESC LIMIT ?"
+    return [dict(r) for r in conn.execute(q, args + (limit,)).fetchall()]
+
+
+def list_assets(conn: sqlite3.Connection, label: str | None = None,
+                present_only: bool = True, min_severity: str | None = None,
+                limit: int = 1000) -> list[dict]:
+    q = "SELECT label,host,operator,asn,classification,severity,score,live," \
+        "first_seen,last_seen,present FROM assets"
+    conds, args = [], []
+    if label:
+        conds.append("label=?"); args.append(label)
+    if present_only:
+        conds.append("present=1")
+    if conds:
+        q += " WHERE " + " AND ".join(conds)
+    q += " ORDER BY score DESC, host LIMIT ?"
+    rows = [dict(r) for r in conn.execute(q, (*args, limit)).fetchall()]
+    if min_severity:
+        floor = SEV_RANK.get(min_severity, 0)
+        rows = [r for r in rows if SEV_RANK.get(r["severity"], 0) >= floor]
+    return rows
+
+
+def recent_events(conn: sqlite3.Connection, label: str | None = None,
+                  types: list[str] | None = None, limit: int = 200) -> list[dict]:
+    q = "SELECT * FROM events"
+    conds, args = [], []
+    if label:
+        conds.append("label=?"); args.append(label)
+    if types:
+        conds.append("type IN (%s)" % ",".join("?" * len(types))); args += types
+    if conds:
+        q += " WHERE " + " AND ".join(conds)
+    q += " ORDER BY id DESC LIMIT ?"
+    return [dict(r) for r in conn.execute(q, (*args, limit)).fetchall()]
+
+
+def stats(conn: sqlite3.Connection, label: str | None = None) -> dict:
+    """Envanter özeti: toplam host, canlı, önem dağılımı, tarama sayısı."""
+    where, args = ("WHERE label=?", (label,)) if label else ("", ())
+    a = conn.execute(
+        f"SELECT COUNT(*) n, SUM(present) present, SUM(live) live, "
+        f"SUM(CASE WHEN severity='YÜKSEK' THEN 1 ELSE 0 END) high, "
+        f"SUM(CASE WHEN severity='ORTA' THEN 1 ELSE 0 END) med "
+        f"FROM assets {where}", args).fetchone()
+    scans = conn.execute(
+        f"SELECT COUNT(*) n FROM scans {where}", args).fetchone()["n"]
+    return {"assets": a["n"] or 0, "present": a["present"] or 0, "live": a["live"] or 0,
+            "high": a["high"] or 0, "med": a["med"] or 0, "scans": scans}

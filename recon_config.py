@@ -74,6 +74,13 @@ DEFAULTS: dict = {
         # Wayback CDX'ten çekilecek azami kayıt (host başına)
         "cdx_limit": 20000,
     },
+    # --- Zamanlı izleme (monitor.py) ---------------------------------------
+    # Sürekli ASM: periyodik tarama + SQLite envanter + değişiklik bildirimi.
+    # CLI --db/--interval bunları ezer. interval_seconds=0 -> tek tur (zamanlayıcı).
+    "monitor": {
+        "db": "asm_inventory.db",
+        "interval_seconds": 86400,  # 24 saat
+    },
     # --- Well-known dosya keşfi (opt-in, --wellknown) ----------------------
     # Botlar için var olan standart dosyalar; yeni host/yol ve sorumlu ifşa
     # iletişimi ortaya çıkarır. Hedefe istek atar (crawler-amaçlı dosyalar).

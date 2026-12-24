@@ -41,12 +41,13 @@ telco-asm-live = "check_http_live:main"
 telco-asm-diff = "recon_diff:main"
 telco-asm-probe = "auto_probe:main"
 telco-asm-report = "report:main"
+telco-asm-monitor = "monitor:main"
 
 [tool.setuptools]
 py-modules = [
     "recon", "recon_common", "recon_config", "recon_score", "recon_diff",
     "recon_fast", "auto_probe", "check_http_live", "api_discovery", "webpanel",
-    "notify", "fingerprint", "report", "wellknown",
+    "notify", "fingerprint", "report", "wellknown", "inventory", "monitor",
 ]
 
 [tool.pytest.ini_options]
