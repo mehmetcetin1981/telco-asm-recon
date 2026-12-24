@@ -161,6 +161,29 @@ class Handler(BaseHTTPRequestHandler):
             job["cancel"].set()
             job["log"].append("[*] Durdurma istendi — mevcut adım bitince duracak...")
             return self._json({"ok": True})
+        if u.path == "/api/delete":
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                names = json.loads(self.rfile.read(length) or b"{}").get("names", [])
+            except Exception:
+                return self._json({"error": "geçersiz gövde"}, 400)
+            deleted, errors = [], []
+            cwd = Path.cwd().resolve()
+            for name in names if isinstance(names, list) else []:
+                # Güvenlik: yalnız recon_*.{json,csv,html} ve çalışma dizini içinde (traversal engeli)
+                if not isinstance(name, str) or not FILE_RE.match(name):
+                    errors.append(name)
+                    continue
+                p = Path(name)
+                try:
+                    if p.resolve().parent == cwd and p.is_file():
+                        p.unlink()
+                        deleted.append(name)
+                    else:
+                        errors.append(name)
+                except Exception:
+                    errors.append(name)
+            return self._json({"deleted": deleted, "errors": errors})
         return self._json({"error": "bulunamadı"}, 404)
 
 
@@ -307,8 +330,23 @@ function render(res){
     <div class="kpi med"><div class="n">${c.med}</div><div class="l">ORTA</div></div>
     <div class="kpi low"><div class="n">${c.low}</div><div class="l">DÜŞÜK</div></div>
     <div class="kpi"><div class="n">${c.total}</div><div class="l">Toplam varlık</div></div>`;
-  $('#files').innerHTML='İndir: '+Object.entries(res.files).map(([k,v])=>
-    `<a href="/api/file?name=${encodeURIComponent(v)}" target="_blank">${k.toUpperCase()}</a>`).join(' · ');
+  const names=Object.values(res.files||{});
+  if(names.length){
+    $('#files').innerHTML='İndir: '+Object.entries(res.files).map(([k,v])=>
+      `<a href="/api/file?name=${encodeURIComponent(v)}" target="_blank">${k.toUpperCase()}</a>`).join(' · ')
+      +' &nbsp;·&nbsp; <button id="btnDel" class="sec" style="background:#7f1d1d;padding:4px 10px">Sonuçları sil</button>';
+    $('#btnDel').onclick=async()=>{
+      if(!confirm('Bu taramanın çıktı dosyaları diskten silinsin mi?\n'+names.join('\n')))return;
+      $('#btnDel').disabled=true; $('#btnDel').textContent='Siliniyor…';
+      const r=await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({names})});
+      const d=await r.json();
+      $('#files').innerHTML='<span class="mut">Silindi: '+(d.deleted||[]).join(', ')
+        +((d.errors&&d.errors.length)?' · silinemeyen: '+d.errors.join(', '):'')+'</span>';
+    };
+  } else {
+    $('#files').innerHTML='<span class="mut">Dosya yazılmadı (iptal edilmiş olabilir).</span>';
+  }
   const tb=$('#tbl tbody'); tb.innerHTML='';
   (res.assets||[]).forEach(a=>{
     const r=a.risk||{}, L=a.live||{}, hs=(L.https||{}).status, ht=(L.http||{}).status;

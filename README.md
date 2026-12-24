@@ -51,6 +51,9 @@ python webpanel.py          # http://127.0.0.1:8765
 
 Tarayıcıda: ülke gir → operatörleri getir → listeden seç → **Taramayı başlat**.
 Canlı log akışı, bitince KPI'lı dashboard ve JSON/CSV/HTML indirme bağlantıları.
+Sonuç panelinde **"Sonuçları sil"** butonu, o taramanın çıktı dosyalarını (yalnız
+`recon_*.{json,csv,html}`, çalışma dizini içinde; path-traversal engelli) diskten
+kaldırır — hassas bulgular geride kalmasın.
 
 > **Güvenlik:** Sunucu yalnızca `127.0.0.1`'e bağlanır (ağa açık değildir) ve
 > yalnız `recon_*.{json,csv,html}` dosyalarını sunar (path-traversal engellenir).
