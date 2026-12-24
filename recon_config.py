@@ -90,6 +90,9 @@ DEFAULTS: dict = {
         "nonprod": ["dev", "test", "sandbox", "stage", "staging", "preprod", "uat", "qa", "demo"],
         "auth": ["sso", "oauth", "auth", "idm", "iam", "login", "portal", "admin"],
         "sensitive": ["pay", "payment", "billing", "prov", "provisioning", "b2b", "m2m", "partner"],
+        # Shodan InternetDB'de açık görünürse riskli sayılan portlar (yönetim/DB/uzak masaüstü)
+        "risky_ports": [21, 23, 135, 139, 445, 1433, 3306, 3389, 5432, 5900, 5901,
+                        6379, 9200, 11211, 27017],
         "weights": {
             "nonprod_exposed": 35,
             "auth_portal": 20,
@@ -99,6 +102,8 @@ DEFAULTS: dict = {
             "tls_verify_error": 15,
             "shadow_it": 5,
             "api_doc_exposed": 25,   # açıkta OpenAPI/Swagger/OpenID dokümanı (tüm uç haritası)
+            "shodan_risky_port": 15,  # Shodan'da açık riskli port (RDP/SMB/DB/VNC...)
+            "shodan_known_cve": 25,   # Shodan'da IP'ye bağlı bilinen CVE
         },
         # (eşik, etiket, css) — büyükten küçüğe
         "bands": [[70, "YÜKSEK", "high"], [40, "ORTA", "med"], [15, "DÜŞÜK", "low"], [0, "BİLGİ", "info"]],

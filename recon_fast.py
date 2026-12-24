@@ -145,7 +145,7 @@ async def aprobe_host(client, host: str, sem: asyncio.Semaphore, proxy: str | No
 # Pipeline
 # --------------------------------------------------------------------------- #
 async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
-               operators=None, proxy=None, user_agent=None, api_docs=False):
+               operators=None, proxy=None, user_agent=None, api_docs=False, shodan=True):
     log = setup_logging(verbose)
     engine = ReconEngine(verbose=verbose, proxy=proxy, user_agent=user_agent)  # keşif (senkron, proxied)
     if operators is None:
@@ -246,10 +246,34 @@ async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
                 *(aprobe_host(client, h, http_sem, proxy, doc_session) for h in hosts))
         live_by_host = {p["host"]: p for p in probes}
 
+    # Shodan InternetDB (pasif): açık port / bilinen CVE
+    shodan_by_host = {}
+    if shodan:
+        from recon_common import query_internetdb
+        ips = sorted({ip for c in candidates for ip in c["sub"]["resolved_ips"]})
+        if ips:
+            log.info("%d IP Shodan InternetDB'den sorgulanıyor (pasif)...", len(ips))
+            results = await asyncio.gather(
+                *(asyncio.to_thread(query_internetdb, engine.session, ip) for ip in ips))
+            ipinfo = {d["ip"]: d for d in results if d}
+            for c in candidates:
+                merged = {"ports": set(), "vulns": set(), "tags": set(), "hostnames": set()}
+                for ip in c["sub"]["resolved_ips"]:
+                    d = ipinfo.get(ip)
+                    if d:
+                        merged["ports"].update(d["ports"]); merged["vulns"].update(d["vulns"])
+                        merged["tags"].update(d["tags"]); merged["hostnames"].update(d["hostnames"])
+                if any(merged.values()):
+                    shodan_by_host[c["sub"]["host"]] = {
+                        "ports": sorted(merged["ports"]), "vulns": sorted(merged["vulns"]),
+                        "tags": sorted(merged["tags"]), "hostnames": sorted(merged["hostnames"])}
+
     scored = []
     for c in candidates:
-        live = live_by_host.get(c["sub"]["host"])
-        scored.append({**c, "live": live, "risk": score_asset(c["sub"], live)})
+        host = c["sub"]["host"]
+        live = live_by_host.get(host)
+        sh = shodan_by_host.get(host)
+        scored.append({**c, "live": live, "shodan": sh, "risk": score_asset(c["sub"], live, sh)})
     scored.sort(key=lambda x: (-x["risk"]["score"], x["sub"]["host"]))
 
     hi = sum(1 for x in scored if x["risk"]["severity"] == "YÜKSEK")
@@ -278,6 +302,8 @@ def main():
     p.add_argument("--api-docs", action="store_true",
                    help="AKTİF: canlı host'larda bilinen API dokümanı yollarını yokla "
                         "(hedefe doğrudan istek gider — YALNIZ yetkili kapsamda).")
+    p.add_argument("--no-shodan", action="store_true",
+                   help="Shodan InternetDB zenginleştirmesini kapat (pasif açık port/CVE).")
     add_network_args(p)
     args = p.parse_args()
 
@@ -296,11 +322,11 @@ def main():
             return
         asyncio.run(_run(label, args.max_ops, args.max_subs, args.dns_conc,
                          args.http_conc, not args.no_probe, args.verbose, operators=ops,
-                         proxy=proxy, user_agent=ua, api_docs=args.api_docs))
+                         proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan))
     else:
         asyncio.run(_run(args.query, args.max_ops, args.max_subs, args.dns_conc,
                          args.http_conc, not args.no_probe, args.verbose,
-                         proxy=proxy, user_agent=ua, api_docs=args.api_docs))
+                         proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan))
 
 
 if __name__ == "__main__":

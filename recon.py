@@ -21,8 +21,8 @@ import requests
 
 from auto_probe import ReconEngine
 from check_http_live import probe_host
-from recon_common import (add_network_args, make_session, resolve_network,
-                          run_concurrent, setup_logging)
+from recon_common import (add_network_args, make_session, query_internetdb,
+                          resolve_network, run_concurrent, setup_logging)
 from recon_score import score_asset
 
 
@@ -71,7 +71,7 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                 probe_workers: int, do_probe: bool, verbose: bool,
                 operators: list[dict] | None = None, cancel_event=None,
                 proxy: str | None = None, user_agent: str | None = None,
-                api_docs: bool = False) -> tuple[list[dict], list[dict]]:
+                api_docs: bool = False, shodan: bool = True) -> tuple[list[dict], list[dict]]:
     """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
     Web panel ve CLI pipeline'ı bu çekirdeği paylaşır.
     cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur.
@@ -109,10 +109,37 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                                   cancel_event=cancel_event):
             live_by_host[res["host"]] = res
 
+    # Shodan InternetDB (pasif): çözülen IP'lerde açık port / bilinen CVE
+    shodan_by_host: dict[str, dict] = {}
+    if shodan and not (cancel_event is not None and cancel_event.is_set()):
+        ips = sorted({ip for c in candidates for ip in c["sub"]["resolved_ips"]})
+        if ips:
+            log.info("%d IP Shodan InternetDB'den sorgulanıyor (pasif; port taraması yok)...", len(ips))
+            ipinfo: dict[str, dict] = {}
+            for info in run_concurrent(lambda ip: query_internetdb(engine.session, ip), ips,
+                                       max_workers=10, desc="shodan", logger=log,
+                                       cancel_event=cancel_event):
+                if info:
+                    ipinfo[info["ip"]] = info
+            for c in candidates:
+                merged = {"ports": set(), "vulns": set(), "tags": set(), "hostnames": set()}
+                for ip in c["sub"]["resolved_ips"]:
+                    d = ipinfo.get(ip)
+                    if d:
+                        merged["ports"].update(d["ports"]); merged["vulns"].update(d["vulns"])
+                        merged["tags"].update(d["tags"]); merged["hostnames"].update(d["hostnames"])
+                if any(merged.values()):
+                    shodan_by_host[c["sub"]["host"]] = {
+                        "ports": sorted(merged["ports"]), "vulns": sorted(merged["vulns"]),
+                        "tags": sorted(merged["tags"]), "hostnames": sorted(merged["hostnames"])}
+
     scored = []
     for c in candidates:
-        live = live_by_host.get(c["sub"]["host"])
-        scored.append({**c, "live": live, "risk": score_asset(c["sub"], live)})
+        host = c["sub"]["host"]
+        live = live_by_host.get(host)
+        sh = shodan_by_host.get(host)
+        scored.append({**c, "live": live, "shodan": sh,
+                       "risk": score_asset(c["sub"], live, sh)})
     scored.sort(key=lambda x: (-x["risk"]["score"], x["sub"]["host"]))
 
     hi = sum(1 for x in scored if x["risk"]["severity"] == "YÜKSEK")
@@ -130,17 +157,18 @@ def build_slim_assets(report: list[dict], scored: list[dict]) -> list[dict]:
                                 else "DIŞ/CDN" if x["sub"]["resolved_ips"] else "ÇÖZÜLEMEDİ"),
              "resolved_ips": x["sub"]["resolved_ips"],
              "matched_keywords": x["sub"]["matched_keywords"],
-             "risk": x["risk"], "live": x["live"]} for x in scored]
+             "risk": x["risk"], "live": x["live"], "shodan": x.get("shodan")} for x in scored]
 
 
 def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  probe_workers: int, do_probe: bool, verbose: bool,
                  operators: list[dict] | None = None,
                  proxy: str | None = None, user_agent: str | None = None,
-                 api_docs: bool = False) -> dict[str, str]:
+                 api_docs: bool = False, shodan: bool = True) -> dict[str, str]:
     report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
                                  probe_workers, do_probe, verbose, operators,
-                                 proxy=proxy, user_agent=user_agent, api_docs=api_docs)
+                                 proxy=proxy, user_agent=user_agent, api_docs=api_docs,
+                                 shodan=shodan)
     base = f"recon_{query.strip().lower().replace(' ', '_')}"
     paths = {
         "json": _write_json(query, report, scored, base + ".json"),
@@ -165,16 +193,19 @@ def _write_csv(scored, path) -> str:
         w = csv.writer(f)
         w.writerow(["score", "severity", "operator", "asn", "host", "resolved_ips",
                     "https_status", "http_status", "server", "title", "tls_issuer",
-                    "tls_not_after", "reasons"])
+                    "tls_not_after", "open_ports", "cves", "reasons"])
         for x in scored:
             s, live, risk = x["sub"], (x["live"] or {}), x["risk"]
             https, http = live.get("https", {}), live.get("http", {})
             tls = live.get("tls") or {}
+            sh = x.get("shodan") or {}
             w.writerow([risk["score"], risk["severity"], x["operator"], x["asn"], s["host"],
                         ";".join(s["resolved_ips"]), https.get("status"), http.get("status"),
                         https.get("server") or http.get("server", ""),
                         https.get("title") or http.get("title", ""),
                         tls.get("issuer", ""), tls.get("not_after", ""),
+                        ";".join(str(p) for p in sh.get("ports", [])),
+                        ";".join(sh.get("vulns", [])),
                         " | ".join(risk["reasons"])])
     return path
 
@@ -310,6 +341,8 @@ def main():
     p.add_argument("--api-docs", action="store_true",
                    help="AKTİF: canlı host'larda bilinen API dokümanı yollarını yokla "
                         "(hedefe doğrudan istek gider — YALNIZ yetkili kapsamda).")
+    p.add_argument("--no-shodan", action="store_true",
+                   help="Shodan InternetDB zenginleştirmesini kapat (pasif açık port/CVE).")
     add_network_args(p)
     args = p.parse_args()
 
@@ -328,11 +361,11 @@ def main():
             return
         run_pipeline(label, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose, operators=ops,
-                     proxy=proxy, user_agent=ua, api_docs=args.api_docs)
+                     proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan)
     else:
         run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose,
-                     proxy=proxy, user_agent=ua, api_docs=args.api_docs)
+                     proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan)
 
 
 if __name__ == "__main__":

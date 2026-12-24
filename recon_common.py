@@ -238,6 +238,34 @@ def safe_get_json(session: requests.Session, url: str, timeout: int = 30):
         return None
 
 
+def query_internetdb(session: requests.Session, ip: str, timeout: int = 15) -> dict | None:
+    """
+    Shodan InternetDB (ücretsiz, anahtarsız, PASİF): bir IP için Shodan'ın
+    ZATEN taradığı açık portları, hostname'leri, etiketleri ve bilinen CVE'leri
+    döndürür. Biz hedefe port taraması YAPMAYIZ — yalnız Shodan'ın veritabanını
+    okuruz. İstek `session` üzerinden gider (proxy/Tor varsa oradan).
+
+    Döner: {ip, ports, cpes, hostnames, tags, vulns} | kayıt yoksa boş alanlar |
+    hata/zaman aşımında None.
+    """
+    try:
+        r = session.get(f"https://internetdb.shodan.io/{ip}", timeout=timeout)
+        if r.status_code == 404:
+            return {"ip": ip, "ports": [], "cpes": [], "hostnames": [], "tags": [], "vulns": []}
+        r.raise_for_status()
+        d = r.json()
+        return {
+            "ip": ip,
+            "ports": d.get("ports", []) or [],
+            "cpes": d.get("cpes", []) or [],
+            "hostnames": d.get("hostnames", []) or [],
+            "tags": d.get("tags", []) or [],
+            "vulns": d.get("vulns", []) or [],
+        }
+    except Exception:
+        return None
+
+
 # --------------------------------------------------------------------------- #
 # Eşzamanlılık
 # --------------------------------------------------------------------------- #

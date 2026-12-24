@@ -15,8 +15,32 @@ _SC = CONFIG["score"]
 NONPROD = tuple(_SC["nonprod"])
 AUTH = tuple(_SC["auth"])
 SENSITIVE = tuple(_SC["sensitive"])
+RISKY_PORTS = set(_SC.get("risky_ports", []))
 W = _SC["weights"]
 SEVERITY_BANDS = [tuple(b) for b in _SC["bands"]]
+
+# Riskli port -> kısa etiket (gerekçede okunur olsun)
+_PORT_LABEL = {21: "FTP", 23: "Telnet", 135: "MSRPC", 139: "NetBIOS", 445: "SMB",
+               1433: "MSSQL", 3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL",
+               5900: "VNC", 5901: "VNC", 6379: "Redis", 9200: "Elasticsearch",
+               11211: "Memcached", 27017: "MongoDB"}
+
+
+def _shodan_signals(shodan: dict | None) -> tuple[int, list[str]]:
+    """Shodan InternetDB verisinden (pasif) skor katkısı ve gerekçeler."""
+    sh = shodan or {}
+    add, reasons = 0, []
+    risky = sorted(p for p in sh.get("ports", []) if p in RISKY_PORTS)
+    if risky:
+        add += W.get("shodan_risky_port", 15)
+        labels = ", ".join(f"{p}/{_PORT_LABEL.get(p, '?')}" for p in risky)
+        reasons.append(f"açık riskli port (Shodan): {labels}")
+    vulns = sh.get("vulns", [])
+    if vulns:
+        add += W.get("shodan_known_cve", 25)
+        shown = ", ".join(vulns[:4]) + (" …" if len(vulns) > 4 else "")
+        reasons.append(f"bilinen CVE (Shodan): {shown}")
+    return add, reasons
 
 
 def _band(score: int) -> tuple[str, str]:
@@ -26,10 +50,11 @@ def _band(score: int) -> tuple[str, str]:
     return "BİLGİ", "info"
 
 
-def score_asset(sub: dict, live: dict | None) -> dict:
+def score_asset(sub: dict, live: dict | None, shodan: dict | None = None) -> dict:
     """
-    sub : auto_probe subdomains_analyzed kaydı
-    live: check_http_live probe_host sonucu (yoksa None)
+    sub   : auto_probe subdomains_analyzed kaydı
+    live  : check_http_live probe_host sonucu (yoksa None)
+    shodan: Shodan InternetDB özeti (yoksa None) — pasif, açık port/CVE sinyali
     Döner: {score, severity, severity_css, reasons[]}
     """
     score = 0
@@ -44,8 +69,16 @@ def score_asset(sub: dict, live: dict | None) -> dict:
     http_status = http.get("status")
     is_live = isinstance(https_status, int) or isinstance(http_status, int)
 
-    # --- Sadece canlı varlıklar anlamlı risk taşır ---
+    sh_add, sh_reasons = _shodan_signals(shodan)
+
+    # --- HTTP/HTTPS canlı değil ---
+    # Yine de Shodan'da açık riskli port / CVE varsa (ör. salt RDP açık) bu bir
+    # bulgudur; yalnız HTTP sinyalleri uygulanmaz.
     if not is_live:
+        if sh_add:
+            score = min(sh_add, 100)
+            label, css = _band(score)
+            return {"score": score, "severity": label, "severity_css": css, "reasons": sh_reasons}
         return {"score": 0, "severity": "BİLGİ", "severity_css": "info",
                 "reasons": ["çözülemedi/kapalı"] if not sub.get("resolved_ips") else ["port kapalı"]}
 
@@ -96,6 +129,10 @@ def score_asset(sub: dict, live: dict | None) -> dict:
     if sub.get("resolved_ips") and not sub.get("in_primary_asn") and not sub.get("in_related_asn"):
         score += W["shadow_it"]
         reasons.append("ana/grup ASN dışında (3. taraf/gölge BT)")
+
+    # Shodan InternetDB (pasif): açık riskli port / bilinen CVE
+    score += sh_add
+    reasons.extend(sh_reasons)
 
     score = min(score, 100)
     label, css = _band(score)

@@ -25,6 +25,7 @@ gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
 - **ASN sınıflandırma** — her varlık `ANA-ASN` / `GRUP-ASN` / `DIŞ-CDN` olarak etiketlenir (grup ASN'leri `--related-asns` ile verilir).
 - **Eşzamanlı canlılık + TLS** — HTTP/HTTPS durum kodu, `Server`, sayfa başlığı, sertifika (CN, issuer, bitiş, doğrulama hatası).
 - **Pasif risk skorlama** — non-prod ortam açıkta, cleartext HTTP, TLS doğrulama hatası, açık auth portalı, gölge-BT gibi sinyallerden 0–100 skor ve YÜKSEK/ORTA/DÜŞÜK önceliklendirme.
+- **Shodan InternetDB zenginleştirmesi** (pasif, anahtarsız) — çözülen her IP için Shodan'ın **zaten taradığı** açık portlar, etiketler ve bilinen CVE'ler okunur (biz port taraması **yapmayız**). Açık riskli port (RDP/SMB/DB/VNC…) ve bilinen CVE skoru yükseltir. `--no-shodan` ile kapatılır.
 - **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard. HTML raporlarda
   bulunan host ve endpoint'ler **tıklanabilir** (yeni sekmede açılır) ve her raporun
   üstünde **gelişmiş filtre/arama paneli** vardır (metin arama + select kutuları:
@@ -223,7 +224,9 @@ içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.ya
 Skorlar **yalnızca dışarıdan gözlemlenebilen** sinyallere dayanır ve bir
 varlığın zafiyetli olduğunu **kanıtlamaz** — hangi varlığın önce inceleneceğini
 belirleyen bir önceliklendirmedir. `401/403` gibi erişim kontrolü sinyalleri
-skoru düşürür.
+skoru düşürür. Shodan InternetDB'den gelen açık port/CVE bilgisi de **pasiftir**
+(Shodan'ın geçmiş taraması); bizim tarafımızdan port taraması yapılmaz ve bu
+veri anlık doğrulanmış değildir.
 
 ## Lisans
 
