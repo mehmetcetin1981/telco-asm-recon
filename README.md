@@ -176,6 +176,18 @@ görülürse çıktıda **"Open Gateway / CAMARA tespit edildi"** özeti, HTML'd
 **CAMARA API** sütunu + "Yalnız CAMARA" filtresi üretilir. Operatör saldırı
 yüzeyinin en kritik ve en az incelenen katmanıdır.
 
+> **Güven düzeyi (false-positive azaltma):** Bulgular Wayback **arşivinden** gelir
+> → hiçbiri "canlı/çağrılabilir API" kanıtı değildir. Her CAMARA eşleşmesi
+> `camara_confidence` ile **olası-endpoint** (gerçek endpoint deseni) veya
+> **portal/doküman** (geliştirici portalı ya da `openapi` dokümanı — düşük güven)
+> olarak ayrılır; JSON özette `camara_likely_endpoint` ve `camara_portal_only`
+> kırılımı verilir. CAMARA uçları OIDC/CIBA + token + çoğu zaman mTLS arkasındadır.
+
+> **Telekom skorlaması:** operatörde bir **API gateway** ya da **auth portalı**
+> beklenen bir şeydir; canlı API'nin **401/403** vermesi *doğru duruştur* (auth
+> çalışıyor). `score.telco` bu durumlarda skoru makul ölçüde **düşürür** (yalnız
+> `live.api` sinyali varken) — gürültüyü azaltır, gerçek anomaliyi öne çıkarır.
+
 **3. API dokümanı ifşa kontrolü** (`--api-docs`, AKTİF, varsayılan **kapalı**) —
 tek aktif adımdır: her **canlı** host'ta yalnız bilinen birkaç dokümantasyon
 yoluna **tek GET** atar (`/swagger.json`, `/openapi.json`, `/v2|v3/api-docs`,

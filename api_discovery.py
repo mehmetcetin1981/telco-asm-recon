@@ -63,6 +63,27 @@ def is_portal_host(host: str) -> bool:
     label = host.split(".")[0].lower()
     return any(k in label for k in PORTAL_KEYWORDS)
 
+
+def camara_confidence(url: str, host: str | None = None) -> str:
+    """
+    Bir CAMARA eşleşmesinin GÜVEN düzeyi — false-positive azaltma.
+
+    Not: Tüm bulgular Wayback ARŞİVİnden gelir → hiçbiri "canlı/çağrılabilir"
+    kanıtı değildir (canlılık için check_http_live ile korele edilmeli). Bu
+    fonksiyon yalnız "gerçek endpoint deseni" ile "portal/doküman" ayrımını yapar:
+      - ""               : CAMARA değil
+      - "portal/doküman" : CAMARA slug'ı ama doküman URL'si ya da portal host'u
+                           (ör. developer.op.com/.../sim-swap) — düşük güven
+      - "olası-endpoint" : arşivde gerçek endpoint deseni — yine de DOĞRULANMALI
+    """
+    fam = camara_family(url)
+    if not fam:
+        return ""
+    h = host or urlparse(url).netloc.lower().split(":")[0]
+    if is_doc_url(url) or is_portal_host(h):
+        return "portal/doküman"
+    return "olası-endpoint"
+
 # Endpoint türü etiketleme (öncelik sırasıyla)
 _TYPE_RULES: list[tuple[str, re.Pattern]] = [
     ("doküman", re.compile(r"swagger|openapi|api-docs|wsdl", re.I)),
@@ -134,6 +155,7 @@ def fetch_wayback(session, domain: str, logger) -> tuple[str, list[dict], str | 
             "type": classify_endpoint(orig),
             "is_doc": is_doc_url(orig),
             "camara": camara_family(orig) or "",
+            "camara_confidence": camara_confidence(orig),
             "archived_status": row[idx["statuscode"]] if "statuscode" in idx else "",
             "mimetype": row[idx["mimetype"]] if "mimetype" in idx else "",
             "last_seen": row[idx["timestamp"]] if "timestamp" in idx else "",
@@ -180,8 +202,11 @@ def write_outputs(results: dict[str, list[dict]], base: str, logger) -> dict[str
     for e in flat:
         by_type[e["type"]] += 1
 
-    # GSMA Open Gateway / CAMARA özeti
+    # GSMA Open Gateway / CAMARA özeti (false-positive azaltma: güven kırılımı)
     camara_apis = sorted({e["camara"] for e in flat if e.get("camara")})
+    camara_likely = sorted({e["camara"] for e in flat
+                            if e.get("camara_confidence") == "olası-endpoint"})
+    camara_portal_only = sorted(set(camara_apis) - set(camara_likely))
     portals = sorted({h for h in hosts if is_portal_host(h)})
     is_open_gateway = bool(camara_apis or portals)
 
@@ -198,6 +223,8 @@ def write_outputs(results: dict[str, list[dict]], base: str, logger) -> dict[str
                 "by_type": dict(by_type),
                 "open_gateway": is_open_gateway,
                 "camara_apis": camara_apis,
+                "camara_likely_endpoint": camara_likely,     # olası gerçek endpoint
+                "camara_portal_only": camara_portal_only,    # yalnız portal/doküman (düşük güven)
                 "developer_portals": portals,
             },
             "hosts": hosts,

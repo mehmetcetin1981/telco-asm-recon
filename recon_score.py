@@ -17,6 +17,7 @@ AUTH = tuple(_SC["auth"])
 SENSITIVE = tuple(_SC["sensitive"])
 RISKY_PORTS = set(_SC.get("risky_ports", []))
 W = _SC["weights"]
+TELCO = _SC.get("telco", {})
 SEVERITY_BANDS = [tuple(b) for b in _SC["bands"]]
 
 # Riskli port -> kısa etiket (gerekçede okunur olsun)
@@ -143,6 +144,21 @@ def score_asset(sub: dict, live: dict | None, shodan: dict | None = None) -> dic
     score += sh_add
     reasons.extend(sh_reasons)
 
-    score = min(score, 100)
+    # --- Telekoma özgü kalibrasyon (yalnız live.api varsa) ---
+    # Operatörde gateway/auth beklenen; auth'lu API doğru duruştur → indirim.
+    api = live.get("api") or {}
+    status = https_status if isinstance(https_status, int) else http_status
+    if api.get("gateway") and any("auth/yönetim" in r for r in reasons):
+        d = TELCO.get("gateway_auth_discount", 0)
+        if d:
+            score -= d
+            reasons.append(f"bilinen API gateway ({api['gateway']}) — beklenen, −{d}")
+    if api.get("verdict") == "API" and status in (401, 403):
+        d = TELCO.get("api_auth_present_discount", 0)
+        if d:
+            score -= d
+            reasons.append(f"API auth mevcut (401/403, iyi duruş) — −{d}")
+
+    score = max(0, min(score, 100))
     label, css = _band(score)
     return {"score": score, "severity": label, "severity_css": css, "reasons": reasons}

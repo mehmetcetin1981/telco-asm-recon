@@ -178,6 +178,14 @@ DEFAULTS: dict = {
             "shodan_known_cve": 25,   # Shodan'da IP'ye bağlı bilinen CVE
             "sensitive_tech": 20,     # açıkta yönetim/altyapı paneli (GLPI/Grafana/phpMyAdmin...)
         },
+        # Telekoma özgü kalibrasyon: operatörde API gateway / auth portalı
+        # BEKLENEN bir şeydir; tek başına yüksek risk sayılmamalı. Canlı API'nin
+        # 401/403 vermesi ise DOĞRU DURUŞtur (auth çalışıyor) → skoru düşürür.
+        # Yalnız live.api (classify_api: verdict/gateway) varken uygulanır.
+        "telco": {
+            "gateway_auth_discount": 10,      # bilinen gateway + auth portalı: beklenen
+            "api_auth_present_discount": 10,  # API + 401/403: auth mevcut (iyi duruş)
+        },
         # (eşik, etiket, css) — büyükten küçüğe
         "bands": [[70, "YÜKSEK", "high"], [40, "ORTA", "med"], [15, "DÜŞÜK", "low"], [0, "BİLGİ", "info"]],
     },

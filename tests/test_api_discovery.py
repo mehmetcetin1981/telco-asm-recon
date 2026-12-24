@@ -1,6 +1,6 @@
 """api_discovery sınıflandırma + CAMARA birim testleri — ağ yok."""
 from api_discovery import (is_api_url, classify_endpoint, is_doc_url,
-                           camara_family, is_portal_host)
+                           camara_family, is_portal_host, camara_confidence)
 
 
 def test_is_api_url():
@@ -46,3 +46,14 @@ def test_portal_host():
     assert is_portal_host("developer.op.com")
     assert is_portal_host("apigee.op.com")
     assert not is_portal_host("www.op.com")
+
+
+def test_camara_confidence():
+    # gerçek endpoint deseni -> olası (yine de arşiv, doğrulanmalı)
+    assert camara_confidence("https://api.op.com/sim-swap/v0/check") == "olası-endpoint"
+    # portal host -> düşük güven
+    assert camara_confidence("https://developer.op.com/catalog/sim-swap") == "portal/doküman"
+    # doküman URL'si (CAMARA slug + openapi) -> düşük güven
+    assert camara_confidence("https://api.op.com/sim-swap/openapi.json") == "portal/doküman"
+    # CAMARA değil -> boş
+    assert camara_confidence("https://shop.op.com/payment/checkout") == ""

@@ -69,3 +69,27 @@ def test_shodan_combines_with_live():
 def test_shadow_it_when_external():
     r = score_asset(_sub(primary=False), LIVE200)
     assert any("ASN" in x for x in r["reasons"])
+
+
+def test_telco_gateway_auth_discount():
+    # auth portalı + bilinen gateway: operatörde beklenen -> indirim
+    live = {**LIVE200, "api": {"verdict": "API", "gateway": "Kong"}}
+    r = score_asset(_sub(host="login.ex.com"), live)
+    # auth_portal(20) + status_200(15) = 35, gateway indirim -10 => 25
+    assert r["score"] == 25
+    assert any("gateway" in x.lower() for x in r["reasons"])
+
+
+def test_telco_api_401_good_posture_discount():
+    # non-prod + API 401/403: auth mevcut -> indirim
+    live = {"https": {"status": 401}, "http": {}, "tls": {}, "api": {"verdict": "API"}}
+    r = score_asset(_sub(host="api-test.ex.com"), live)
+    # nonprod(35) - api_auth(10) = 25
+    assert r["score"] == 25
+    assert any("iyi duruş" in x for x in r["reasons"])
+
+
+def test_telco_no_effect_without_api():
+    # live.api yoksa telco indirimi uygulanmaz (geriye uyumluluk)
+    r = score_asset(_sub(host="login.ex.com"), LIVE200)
+    assert r["score"] == 35  # auth(20)+200(15), indirim YOK
