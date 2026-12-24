@@ -25,7 +25,10 @@ gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
 - **ASN sınıflandırma** — her varlık `ANA-ASN` / `GRUP-ASN` / `DIŞ-CDN` olarak etiketlenir (grup ASN'leri `--related-asns` ile verilir).
 - **Eşzamanlı canlılık + TLS** — HTTP/HTTPS durum kodu, `Server`, sayfa başlığı, sertifika (CN, issuer, bitiş, doğrulama hatası).
 - **Pasif risk skorlama** — non-prod ortam açıkta, cleartext HTTP, TLS doğrulama hatası, açık auth portalı, gölge-BT gibi sinyallerden 0–100 skor ve YÜKSEK/ORTA/DÜŞÜK önceliklendirme.
-- **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard.
+- **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard. HTML raporlarda
+  bulunan host ve endpoint'ler **tıklanabilir** (yeni sekmede açılır) ve her raporun
+  üstünde **gelişmiş filtre/arama paneli** vardır (metin arama + select kutuları:
+  önem/sınıf/durum, API tipi, doküman-only vb.; tamamı tarayıcıda, canlı süzme).
 
 ## Kurulum
 
@@ -102,6 +105,35 @@ python auto_probe.py "<sorgu>" --max-subs 500      # keşif -> auto_probe_v3_<so
 python check_http_live.py auto_probe_v3_<sorgu>.json --workers 30
 ```
 
+### Dışa açılan API'leri bulma
+
+İki tamamlayıcı yöntem, ikisi de **istismarsız**:
+
+**1. Yanıt tabanlı API parmak izi** (`check_http_live.py` içinde, ek trafik yok) —
+canlılık yoklamasında zaten dönen yanıttan okunur: `Content-Type` (JSON/SOAP/XML),
+`WWW-Authenticate: Bearer`, CORS header'ı, ilk gövde parçası ve API gateway
+izleri (Kong, Apigee, AWS API Gateway, Azure APIM, WSO2, Tyk, 3scale…). Her
+canlı host **API (kesin) / API (olası) / Web** olarak etiketlenir; sinyaller
+JSON ve CSV çıktısına yazılır, konsolda `[API:kesin/Kong]` biçiminde gösterilir.
+
+**2. Pasif API endpoint keşfi** (`api_discovery.py`) — hedefe **tek paket
+göndermeden**, yalnız web arşivinden (Internet Archive / Wayback CDX). Arşivde
+geçmiş URL'ler arasından `/api/`, `/v1/`, `/graphql`, `swagger`, `openapi`,
+`.wsdl`, `/oauth` gibi desenleri süzer; endpoint'leri tipe göre sınıflandırır
+(rest/api, sürümlü-rest, graphql, soap, auth/oauth, **doküman ifşası**) ve
+host'larını çıkarır (subdomain enum'un kaçırdığı host'lar burada görünebilir).
+
+```bash
+python api_discovery.py example.com                 # tek alan adı
+python api_discovery.py --from-json auto_probe_v3_<sorgu>.json   # keşiften kök alan adları
+# -> api_discovery_<ad>.json / .csv / .html
+```
+
+> Keşfedilen uçlar yalnızca arşivde **görüldüğü** için listelenir; canlı olup
+> olmadıkları doğrulanmaz. Yetkili kapsamda canlılığı doğrulamak için bulunan
+> host'ları `check_http_live.py`'ye verebilirsiniz. Hiçbir endpoint çağrılmaz,
+> kimlik doğrulaması denenmez, yol kaba kuvveti yapılmaz.
+
 ### Sürekli izleme (diff)
 
 Aynı hedefi düzenli aralıklarla tara (ör. haftalık, cron/Zamanlayıcı ile), sonra
@@ -112,9 +144,42 @@ eski ve yeni çıktıları karşılaştır — iki tarama arasında **yeni açı
 python recon_diff.py recon_<sorgu>_hafta1.json recon_<sorgu>_hafta2.json --html diff.html
 ```
 
+## Anonimlik (Tor / proxy)
+
+Kaynak IP'yi gizlemek için **tüm trafiği Tor'dan** (ya da kendi proxy'nizden)
+geçirebilirsiniz. Her giriş noktası `--tor` ve `--proxy` bayraklarını destekler:
+
+```bash
+python recon.py "<sorgu>" --tor              # socks5h://127.0.0.1:9050
+python auto_probe.py "<sorgu>" --tor
+python check_http_live.py <girdi>.json --tor
+python api_discovery.py example.com --tor
+python recon_fast.py "<sorgu>" --tor
+python recon.py "<sorgu>" --proxy socks5h://127.0.0.1:9150   # özel proxy (Tor Browser portu vb.)
+```
+
+**Tam anonimlik — sızıntı yok.** Üç kanal da proxy'den geçer:
+- **HTTP(S):** `requests`/`httpx` oturumları `socks5h` proxy'ye bağlanır.
+- **DNS:** yerel `getaddrinfo` yerine **DoH (DNS-over-HTTPS)** kullanılır; istek
+  proxy üzerinden gittiği için DNS sorguları da Tor'dan geçer, ISS/çözümleyiciye
+  sızmaz. (`socks5h`'deki `h` = uzak çözümleme.)
+- **Ham TLS soketi** (sertifika özeti): PySocks ile SOCKS üzerinden, `rdns=True`.
+
+**Fail-closed doğrulama.** `--tor`/`--proxy` verildiğinde tarama başlamadan önce
+`check.torproject.org` ile gerçekten anonim çıkıldığı **doğrulanır**; `IsTor`
+değilse (ör. Tor kapalı) gerçek IP'niz sızmasın diye **tarama iptal edilir**.
+Doğrulamayı atlamak için `--no-verify-anon` (önerilmez).
+
+> Gereksinim: Tor'un yerelde çalışıyor olması (Tor Browser ya da `tor` servisi,
+> SOCKS portu `9050`/`9150`) ve `pip install -r requirements.txt` (PySocks +
+> `httpx[socks]`). Anonim modda kimlik açığa çıkmasın diye `User-Agent` jenerik
+> bir tarayıcı değerine çevrilir. Varsayılanlar `config.yaml` → `network`
+> altından da ayarlanabilir.
+
 ## Yapılandırma
 
-Anahtar kelimeler, ülke eşlemesi, grup-ASN ilişkileri ve skor ağırlıkları
+Anahtar kelimeler, ülke eşlemesi, grup-ASN ilişkileri, skor ağırlıkları, API
+keşif desenleri ve ağ/anonimlik (`network`: proxy, tor, doh_url, user_agent)
 `config.yaml` ile kod değiştirmeden ayarlanır (dosya yoksa `recon_config.py`
 içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.yaml`.
 
@@ -125,7 +190,8 @@ içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.ya
 | `recon_config.py` / `config.yaml` | Merkezi yapılandırma (kelimeler, ülke, ASN, skor ağırlıkları) |
 | `recon_common.py` | Merkezi HTTP session (retry/backoff), logging, thread-pool yardımcısı |
 | `auto_probe.py` | Operatör/ASN/prefix keşfi, subdomain toplama, wildcard eleme, ASN eşleme |
-| `check_http_live.py` | Eşzamanlı HTTP/HTTPS canlılık + TLS sertifika özeti |
+| `check_http_live.py` | Eşzamanlı HTTP/HTTPS canlılık + TLS özeti + yanıt tabanlı API parmak izi |
+| `api_discovery.py` | Pasif API endpoint keşfi (web arşivi / Wayback CDX; hedefe istek yok) |
 | `recon_score.py` | Pasif sinyallerden risk/öncelik skorlama |
 | `recon.py` | Uçtan uca pipeline + birleşik HTML dashboard (interaktif mod `-i`) |
 | `recon_fast.py` | Async (httpx + dnspython) hızlı varyant |

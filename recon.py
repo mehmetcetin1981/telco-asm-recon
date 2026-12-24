@@ -21,7 +21,8 @@ import requests
 
 from auto_probe import ReconEngine
 from check_http_live import probe_host
-from recon_common import make_session, run_concurrent, setup_logging
+from recon_common import (add_network_args, make_session, resolve_network,
+                          run_concurrent, setup_logging)
 from recon_score import score_asset
 
 
@@ -37,10 +38,11 @@ def collect_candidates(report: list[dict]) -> list[dict]:
     return items
 
 
-def select_operators_interactive(verbose: bool = False):
+def select_operators_interactive(verbose: bool = False,
+                                 proxy: str | None = None, user_agent: str | None = None):
     """Ülke seç -> o ülkenin operatörlerini listele -> taranacak(lar)ı seç.
     Döner: (etiket, seçili_operatör_listesi). Kullanıcının kendi terminalinde çalışır."""
-    engine = ReconEngine(verbose=verbose)
+    engine = ReconEngine(verbose=verbose, proxy=proxy, user_agent=user_agent)
     country = input("Ülke adı veya 2-harf ISO kodu (TR, FR, KW, DE, GB...): ").strip()
     if not country:
         return None, []
@@ -67,12 +69,15 @@ def select_operators_interactive(verbose: bool = False):
 
 def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                 probe_workers: int, do_probe: bool, verbose: bool,
-                operators: list[dict] | None = None, cancel_event=None) -> tuple[list[dict], list[dict]]:
+                operators: list[dict] | None = None, cancel_event=None,
+                proxy: str | None = None, user_agent: str | None = None) -> tuple[list[dict], list[dict]]:
     """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
     Web panel ve CLI pipeline'ı bu çekirdeği paylaşır.
-    cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur."""
+    cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur.
+    proxy verilirse tüm trafik (keşif + DNS/DoH + probe + TLS) o proxy'den geçer."""
     log = setup_logging(verbose)
-    engine = ReconEngine(dns_workers=dns_workers, verbose=verbose)
+    engine = ReconEngine(dns_workers=dns_workers, verbose=verbose,
+                         proxy=proxy, user_agent=user_agent)
     if operators is None:
         operators = engine.find_operators_peeringdb(query)
         log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
@@ -96,8 +101,9 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
         log.info("%d çözülen host HTTP/HTTPS + TLS yönünden yoklanıyor (%d işçi)...",
                  len(hosts), probe_workers)
         requests.packages.urllib3.disable_warnings()
-        session = make_session(retries=2, backoff=0.5, pool_size=probe_workers * 2)
-        for res in run_concurrent(lambda h: probe_host(session, h), hosts,
+        session = make_session(retries=2, backoff=0.5, pool_size=probe_workers * 2,
+                               user_agent=user_agent, proxy=proxy)
+        for res in run_concurrent(lambda h: probe_host(session, h, proxy), hosts,
                                   max_workers=probe_workers, desc="probe", logger=log,
                                   cancel_event=cancel_event):
             live_by_host[res["host"]] = res
@@ -128,9 +134,11 @@ def build_slim_assets(report: list[dict], scored: list[dict]) -> list[dict]:
 
 def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  probe_workers: int, do_probe: bool, verbose: bool,
-                 operators: list[dict] | None = None) -> dict[str, str]:
+                 operators: list[dict] | None = None,
+                 proxy: str | None = None, user_agent: str | None = None) -> dict[str, str]:
     report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
-                                 probe_workers, do_probe, verbose, operators)
+                                 probe_workers, do_probe, verbose, operators,
+                                 proxy=proxy, user_agent=user_agent)
     base = f"recon_{query.strip().lower().replace(' ', '_')}"
     paths = {
         "json": _write_json(query, report, scored, base + ".json"),
@@ -195,8 +203,15 @@ def _write_dashboard(query, report, scored, path) -> str:
  .high{{background:#3a1d1d;color:#f87171}} .med{{background:#3a2f16;color:#fbbf24}}
  .low{{background:#1d2a3a;color:#60a5fa}} .info{{background:#2a2f3a;color:#9aa4b8}}
  .host{{font-weight:600}} .reasons{{color:#aeb6c7;font-size:12px}}
+ .host a{{color:#60a5fa;text-decoration:none}} .host a:hover{{text-decoration:underline}}
  .st{{font-family:ui-monospace,monospace;font-size:12px}}
  .note{{margin:0 28px 24px;color:#8a92a6;font-size:12px;max-width:900px}}
+ .filters{{display:flex;gap:10px;margin:0 28px 14px;flex-wrap:wrap;align-items:center}}
+ .filters input,.filters select{{background:#161a22;color:#e6e6e6;border:1px solid #2a2f3a;
+   border-radius:8px;padding:7px 10px;font-size:13px}}
+ .filters input{{min-width:240px;flex:1}}
+ .filters .cnt{{color:#8a92a6;font-size:12px;margin-left:auto}}
+ tr.hide{{display:none}}
 </style></head><body>
 <header><h1>Saldırı Yüzeyi Dashboard — {esc(query)}</h1>
 <div class="sub">Üretim: {now} · Operatör: {len(report)} · Varlık: {len(scored)}</div></header>
@@ -210,7 +225,25 @@ def _write_dashboard(query, report, scored, path) -> str:
  (ortam adı, HTTP durum kodu, TLS doğrulama hatası, cleartext HTTP). Bunlar
  <b>inceleme önceliği</b>dir, zafiyet kanıtı değildir. Bulguları yetkili kapsamda
  ve sorumlu ifşa ile ele alın.</div>
-<table><thead><tr><th>Skor</th><th>Öncelik</th><th>Host</th><th>Durum</th>
+<div class="filters">
+ <input id="q" type="search" placeholder="Ara: host veya gerekçe...">
+ <select id="fsev">
+  <option value="">Öncelik: hepsi</option>
+  <option value="YÜKSEK">YÜKSEK</option><option value="ORTA">ORTA</option>
+  <option value="DÜŞÜK">DÜŞÜK</option><option value="BİLGİ">BİLGİ</option>
+ </select>
+ <select id="fcls">
+  <option value="">Sınıf: hepsi</option>
+  <option value="ANA">ANA-ASN</option><option value="GRUP">GRUP-ASN</option>
+  <option value="DIŞ">DIŞ/CDN</option><option value="-">Çözülemedi</option>
+ </select>
+ <select id="flive">
+  <option value="">Durum: hepsi</option>
+  <option value="1">Canlı</option><option value="0">Kapalı</option>
+ </select>
+ <span class="cnt" id="cnt"></span>
+</div>
+<table id="tbl"><thead><tr><th>Skor</th><th>Öncelik</th><th>Host</th><th>Durum</th>
  <th>IP / ASN</th><th>Gerekçe</th></tr></thead><tbody>"""]
 
     for x in scored:
@@ -220,13 +253,42 @@ def _write_dashboard(query, report, scored, path) -> str:
         cls = ("ANA" if s["in_primary_asn"] else "GRUP" if s["in_related_asn"]
                else "DIŞ" if s["resolved_ips"] else "-")
         ips = ", ".join(s["resolved_ips"]) or "-"
-        parts.append(f"""<tr><td><b>{risk['score']}</b></td>
+        # Host'u tıklanabilir yap: canlıysa son URL (yönlendirme sonrası), yoksa https://host.
+        # Yeni sekmede açılır; link analistin tarayıcısından DOĞRUDAN gider (Tor'dan değil).
+        link = (https.get("final_url") or http.get("final_url") or f"https://{s['host']}")
+        host_cell = f'<a href="{esc(link)}" target="_blank" rel="noopener noreferrer">{esc(s["host"])}</a>'
+        is_live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
+        search_txt = esc((s["host"] + " " + " ".join(risk["reasons"])).lower())
+        parts.append(f"""<tr data-sev="{risk['severity']}" data-cls="{cls}" data-live="{1 if is_live else 0}" data-s="{search_txt}">
+<td><b>{risk['score']}</b></td>
 <td><span class="sev {risk['severity_css']}">{risk['severity']}</span></td>
-<td class="host">{esc(s['host'])}</td>
+<td class="host">{host_cell}</td>
 <td class="st">{esc(st)}</td>
 <td class="st">{esc(ips)} <span class="reasons">[{cls}]</span></td>
 <td class="reasons">{esc(' · '.join(risk['reasons']) or '-')}</td></tr>""")
-    parts.append("</tbody></table></body></html>")
+    parts.append("""</tbody></table>
+<script>
+(function(){
+ var q=document.getElementById('q'),fsev=document.getElementById('fsev'),
+     fcls=document.getElementById('fcls'),flive=document.getElementById('flive'),
+     cnt=document.getElementById('cnt'),
+     rows=[].slice.call(document.querySelectorAll('#tbl tbody tr'));
+ function apply(){
+  var t=q.value.trim().toLowerCase(),sv=fsev.value,cl=fcls.value,lv=flive.value,n=0;
+  rows.forEach(function(r){
+   var ok=(!t||r.getAttribute('data-s').indexOf(t)>=0)
+        &&(!sv||r.getAttribute('data-sev')===sv)
+        &&(!cl||r.getAttribute('data-cls')===cl)
+        &&(!lv||r.getAttribute('data-live')===lv);
+   r.classList.toggle('hide',!ok); if(ok)n++;
+  });
+  cnt.textContent=n+' / '+rows.length+' varlık';
+ }
+ [q,fsev,fcls,flive].forEach(function(el){el.addEventListener('input',apply);});
+ apply();
+})();
+</script>
+</body></html>""")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
     return path
@@ -243,18 +305,26 @@ def main():
     p.add_argument("-i", "--interactive", action="store_true",
                    help="İnteraktif: ülke seç -> operatör listesinden seç -> tara")
     p.add_argument("-v", "--verbose", action="store_true")
+    add_network_args(p)
     args = p.parse_args()
 
+    log = setup_logging(args.verbose)
+    proxy, ua, ok = resolve_network(args, log)
+    if not ok:
+        return
+
     if args.interactive or not args.query:
-        label, ops = select_operators_interactive(args.verbose)
+        label, ops = select_operators_interactive(args.verbose, proxy=proxy, user_agent=ua)
         if not ops:
             print("Taranacak operatör seçilmedi, çıkılıyor.")
             return
         run_pipeline(label, args.max_ops, args.max_subs, args.dns_workers,
-                     args.probe_workers, not args.no_probe, args.verbose, operators=ops)
+                     args.probe_workers, not args.no_probe, args.verbose, operators=ops,
+                     proxy=proxy, user_agent=ua)
     else:
         run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
-                     args.probe_workers, not args.no_probe, args.verbose)
+                     args.probe_workers, not args.no_probe, args.verbose,
+                     proxy=proxy, user_agent=ua)
 
 
 if __name__ == "__main__":

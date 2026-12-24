@@ -6,8 +6,10 @@ bu modülü paylaşır.
 from __future__ import annotations
 
 import logging
+import socket
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Iterable, Iterator, TypeVar
+from urllib.parse import urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -22,6 +24,143 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 DEFAULT_UA = "SS7Secure-AutoProbe/3.0 (+https://ss7secure.com)"
+# Anonim modda kimlik açığa çıkmasın diye jenerik tarayıcı UA
+GENERIC_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+
+# --------------------------------------------------------------------------- #
+# Anonimlik / proxy
+# --------------------------------------------------------------------------- #
+def resolve_proxy(proxy: str | None = None, tor: bool = False) -> str | None:
+    """CLI/config'ten gelen proxy/tor seçimini tek bir proxy URL'sine indirger."""
+    if proxy:
+        return proxy
+    if tor:
+        return "socks5h://127.0.0.1:9050"  # Tor varsayılan SOCKS portu (uzak DNS)
+    return None
+
+
+def connect_socket(host: str, port: int, timeout: float, proxy: str | None = None):
+    """
+    (host, port) için bağlı bir soket döndürür. proxy verilirse PySocks ile
+    SOCKS/HTTP proxy üzerinden bağlanır; SOCKS5h/SOCKS4a ve http proxy'de uzak
+    DNS kullanılır (rdns=True) — yani hedef host adı YEREL olarak çözülmez,
+    DNS sızıntısı olmaz. proxy yoksa düz TCP bağlantısı kurulur.
+    """
+    if not proxy:
+        return socket.create_connection((host, port), timeout=timeout)
+    try:
+        import socks  # PySocks
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError(
+            "Proxy/Tor için PySocks gerekli: pip install PySocks  (veya requests[socks])") from exc
+
+    u = urlparse(proxy)
+    scheme = (u.scheme or "").lower()
+    s = socks.socksocket()
+    s.settimeout(timeout)
+    if scheme in ("socks5", "socks5h"):
+        s.set_proxy(socks.SOCKS5, u.hostname, u.port or 1080,
+                    rdns=(scheme == "socks5h"), username=u.username, password=u.password)
+    elif scheme in ("socks4", "socks4a"):
+        s.set_proxy(socks.SOCKS4, u.hostname, u.port or 1080, rdns=(scheme == "socks4a"))
+    elif scheme in ("http", "https"):
+        s.set_proxy(socks.HTTP, u.hostname, u.port or 8080,
+                    username=u.username, password=u.password)
+    else:
+        raise ValueError(f"Desteklenmeyen proxy şeması: {scheme!r}")
+    s.connect((host, port))
+    return s
+
+
+def resolve_doh(session: requests.Session, host: str,
+                doh_url: str = "https://1.1.1.1/dns-query", timeout: int = 10) -> list[str]:
+    """
+    DNS-over-HTTPS (RFC 8484 JSON) ile A/AAAA kaydı çözer. İstek `session`
+    üzerinden gider; session proxied ise (Tor) DNS de Tor'dan geçer ve yerel
+    çözümleyiciye sızmaz. Hata/boş durumda [] döner.
+    """
+    ips: set[str] = set()
+    for rtype in ("A", "AAAA"):
+        try:
+            resp = session.get(doh_url, params={"name": host, "type": rtype},
+                               headers={"accept": "application/dns-json"}, timeout=timeout)
+            resp.raise_for_status()
+            for ans in resp.json().get("Answer", []):
+                # type 1 = A, 28 = AAAA (CNAME=5 atlanır; zincir sonundaki IP alınır)
+                if ans.get("type") in (1, 28) and ans.get("data"):
+                    ips.add(ans["data"].strip())
+        except Exception:
+            continue
+    return sorted(ips)
+
+
+def verify_anonymity(session: requests.Session, logger: logging.Logger | None = None,
+                     timeout: int = 20) -> tuple[bool, str]:
+    """
+    Tarama ÖNCESİ gerçekten Tor/proxy üzerinden çıkıldığını doğrular.
+    check.torproject.org IsTor bayrağını ve görünen çıkış IP'sini döndürür.
+    Döner: (is_tor, çıkış_ip). Ağ hatasında (False, "").
+    """
+    try:
+        r = session.get("https://check.torproject.org/api/ip", timeout=timeout)
+        r.raise_for_status()
+        data = r.json()
+        is_tor = bool(data.get("IsTor"))
+        ip = str(data.get("IP", ""))
+        if logger:
+            logger.info("Anonimlik kontrolü: IsTor=%s | görünen çıkış IP=%s", is_tor, ip or "?")
+        return is_tor, ip
+    except Exception as exc:
+        if logger:
+            logger.warning("Anonimlik kontrolü yapılamadı: %s", str(exc)[:120])
+        return False, ""
+
+
+def add_network_args(parser) -> None:
+    """Giriş noktalarına ortak anonimlik bayraklarını ekler (--tor/--proxy)."""
+    g = parser.add_argument_group("anonimlik")
+    g.add_argument("--tor", action="store_true",
+                   help="Tüm trafiği (HTTP+TLS+DNS) Tor'dan geçir (socks5h://127.0.0.1:9050)")
+    g.add_argument("--proxy", default=None,
+                   help="Özel proxy URL'si (socks5h://host:port veya http://host:port). --tor yerine.")
+    g.add_argument("--no-verify-anon", action="store_true",
+                   help="Tarama öncesi Tor/anonimlik doğrulamasını atla (önerilmez)")
+
+
+def resolve_network(args, logger: logging.Logger) -> tuple[str | None, str, bool]:
+    """
+    CLI argümanları + config'ten etkin proxy'yi ve User-Agent'ı belirler; proxy
+    varsa (ve kapatılmadıysa) tarama öncesi anonimliği DOĞRULAR.
+    Döner: (proxy, user_agent, ok). ok=False -> çağıran taramayı İPTAL etmeli.
+    """
+    from recon_config import CONFIG  # döngüsel importu önlemek için yerel
+    net = CONFIG.get("network", {})
+    proxy = resolve_proxy(
+        getattr(args, "proxy", None) or net.get("proxy") or None,
+        getattr(args, "tor", False) or net.get("tor", False),
+    )
+    ua = net.get("user_agent") or (GENERIC_UA if proxy else DEFAULT_UA)
+    if not proxy:
+        return None, ua, True
+
+    logger.info("Anonim mod ETKİN: tüm trafik %s üzerinden geçecek (UA: jenerik).", proxy)
+    verify = net.get("verify_anonymity", True) and not getattr(args, "no_verify_anon", False)
+    if verify:
+        try:
+            chk = make_session(retries=2, backoff=0.5, user_agent=ua, proxy=proxy)
+        except RuntimeError as exc:
+            logger.error("%s", exc)
+            return None, ua, False
+        is_tor, ip = verify_anonymity(chk, logger)
+        if not is_tor:
+            logger.error(
+                "Anonimlik DOĞRULANAMADI (IsTor=false, görünen IP=%s). Kaynak IP'niz "
+                "sızabileceği için tarama iptal edildi. Tor çalışıyor mu (ör. Tor Browser "
+                "ya da `tor` servisi)? Doğrulamayı atlamak için --no-verify-anon.", ip or "?")
+            return None, ua, False
+    return proxy, ua, True
 
 
 # --------------------------------------------------------------------------- #
@@ -51,15 +190,21 @@ def make_session(
     backoff: float = 1.0,
     user_agent: str = DEFAULT_UA,
     pool_size: int = 50,
+    proxy: str | None = None,
 ) -> requests.Session:
     """
     429/5xx durumlarında otomatik retry + exponential backoff yapan,
     bağlantı havuzu büyütülmüş tek bir requests.Session döndürür.
 
     Böylece her fonksiyonda elle yazılan retry döngülerine gerek kalmaz.
+
+    proxy verilirse (örn. 'socks5h://127.0.0.1:9050') tüm HTTP(S) istekleri
+    o proxy'den geçer; socks5h'de DNS de uzaktan (proxy üzerinden) çözülür.
     """
     session = requests.Session()
     session.headers.update({"User-Agent": user_agent})
+    if proxy:
+        session.proxies.update({"http": proxy, "https": proxy})
 
     retry_cfg = Retry(
         total=retries,

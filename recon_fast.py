@@ -24,10 +24,39 @@ import httpx
 from auto_probe import DEFAULT_RELATED_ASNS, ReconEngine
 from recon import (_write_csv, _write_dashboard, _write_json, collect_candidates,
                    select_operators_interactive)
-from recon_common import setup_logging
+from recon_common import GENERIC_UA, add_network_args, resolve_network, setup_logging
+from recon_config import CONFIG
 from recon_score import score_asset
 
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+# --------------------------------------------------------------------------- #
+# Async DoH (anonim mod): DNS'i httpx üzerinden (proxy/Tor'dan) çözer -> sızıntı yok
+# --------------------------------------------------------------------------- #
+async def aresolve_doh(client, host: str, doh_url: str, sem: asyncio.Semaphore) -> tuple[str, list[str]]:
+    ips: set[str] = set()
+    async with sem:
+        for rtype in ("A", "AAAA"):
+            try:
+                r = await client.get(doh_url, params={"name": host, "type": rtype},
+                                     headers={"accept": "application/dns-json"})
+                r.raise_for_status()
+                for ans in r.json().get("Answer", []):
+                    if ans.get("type") in (1, 28) and ans.get("data"):
+                        ips.add(ans["data"].strip())
+            except Exception:
+                pass
+    return host, sorted(ips)
+
+
+async def detect_wildcard_doh(client, domain: str, doh_url: str, sem, samples: int = 3) -> set[str]:
+    wildcard: set[str] = set()
+    for _ in range(samples):
+        rnd = "".join(random.choices(string.ascii_lowercase + string.digits, k=20))
+        _, ips = await aresolve_doh(client, f"{rnd}.{domain}", doh_url, sem)
+        wildcard |= set(ips)
+    return wildcard
 
 
 # --------------------------------------------------------------------------- #
@@ -91,15 +120,16 @@ async def _probe_scheme(client: httpx.AsyncClient, scheme: str, host: str) -> di
         return {"status": "ERR", "error": str(exc)[:100]}
 
 
-async def aprobe_host(client, host: str, sem: asyncio.Semaphore) -> dict:
+async def aprobe_host(client, host: str, sem: asyncio.Semaphore, proxy: str | None = None) -> dict:
     async with sem:
         https = await _probe_scheme(client, "https", host)
         http = await _probe_scheme(client, "http", host)
     tls = None
     if isinstance(https.get("status"), int):
         # TLS özeti senkron grab_tls; event loop'u bloklamadan thread'de çalıştır
+        # (proxy verilirse ham TLS soketi de SOCKS/Tor üzerinden gider)
         from check_http_live import grab_tls
-        tls = await asyncio.to_thread(grab_tls, host)
+        tls = await asyncio.to_thread(grab_tls, host, 443, 5, proxy)
     live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
     return {"host": host, "live": live, "https": https, "http": http, "tls": tls}
 
@@ -107,9 +137,10 @@ async def aprobe_host(client, host: str, sem: asyncio.Semaphore) -> dict:
 # --------------------------------------------------------------------------- #
 # Pipeline
 # --------------------------------------------------------------------------- #
-async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose, operators=None):
+async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
+               operators=None, proxy=None, user_agent=None):
     log = setup_logging(verbose)
-    engine = ReconEngine(verbose=verbose)  # keşif için senkron (az sayıda çağrı)
+    engine = ReconEngine(verbose=verbose, proxy=proxy, user_agent=user_agent)  # keşif (senkron, proxied)
     if operators is None:
         operators = engine.find_operators_peeringdb(query)
         log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
@@ -117,8 +148,18 @@ async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
     else:
         log.info("Seçili operatör: %d", len(operators))
 
-    resolver = _make_resolver()
+    doh_url = CONFIG.get("network", {}).get("doh_url", "https://1.1.1.1/dns-query")
+    resolver = None if proxy else _make_resolver()
     dns_sem = asyncio.Semaphore(dns_conc)
+    # Anonim modda DNS'i Tor'dan geçirmek için httpx DoH istemcisi (aksi halde dnspython)
+    doh_client = httpx.AsyncClient(proxy=proxy, timeout=httpx.Timeout(15.0),
+                                   headers={"User-Agent": user_agent or GENERIC_UA}) if proxy else None
+
+    async def resolve_one(h):
+        if proxy:
+            return await aresolve_doh(doh_client, h, doh_url, dns_sem)
+        return await aresolve(resolver, h, dns_sem)
+
     report = []
 
     for op in operators:
@@ -149,11 +190,14 @@ async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
                      total, ", ".join(f"{k}:{v}" for k, v in per_source.items()) or "-",
                      len(ordered), dns_conc)
 
-            wildcard = await detect_wildcard(resolver, domain, dns_sem)
+            if proxy:
+                wildcard = await detect_wildcard_doh(doh_client, domain, doh_url, dns_sem)
+            else:
+                wildcard = await detect_wildcard(resolver, domain, dns_sem)
             if wildcard:
                 log.warning("  [!] Wildcard DNS: %s", ", ".join(sorted(wildcard)))
 
-            results = await asyncio.gather(*(aresolve(resolver, h, dns_sem) for h in ordered))
+            results = await asyncio.gather(*(resolve_one(h) for h in ordered))
             resolved_map = dict(results)
             for host in ordered:
                 sub_results.append(engine.analyze_subdomain(
@@ -174,6 +218,9 @@ async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
             "subdomains_analyzed": sub_results, "api_candidates": api,
         })
 
+    if doh_client is not None:
+        await doh_client.aclose()
+
     candidates = collect_candidates(report)
     log.info("Toplam %d aday host (wildcard elendi).", len(candidates))
 
@@ -185,9 +232,9 @@ async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
         limits = httpx.Limits(max_connections=http_conc, max_keepalive_connections=http_conc)
         timeout = httpx.Timeout(6.0, connect=6.0)
         async with httpx.AsyncClient(verify=False, follow_redirects=True, http2=False,
-                                     limits=limits, timeout=timeout,
-                                     headers={"User-Agent": "Mozilla/5.0"}) as client:
-            probes = await asyncio.gather(*(aprobe_host(client, h, http_sem) for h in hosts))
+                                     limits=limits, timeout=timeout, proxy=proxy,
+                                     headers={"User-Agent": user_agent or GENERIC_UA}) as client:
+            probes = await asyncio.gather(*(aprobe_host(client, h, http_sem, proxy) for h in hosts))
         live_by_host = {p["host"]: p for p in probes}
 
     scored = []
@@ -219,18 +266,26 @@ def main():
     p.add_argument("-i", "--interactive", action="store_true",
                    help="İnteraktif: ülke seç -> operatör listesinden seç -> tara")
     p.add_argument("-v", "--verbose", action="store_true")
+    add_network_args(p)
     args = p.parse_args()
 
+    log = setup_logging(args.verbose)
+    proxy, ua, ok = resolve_network(args, log)
+    if not ok:
+        return
+
     if args.interactive or not args.query:
-        label, ops = select_operators_interactive(args.verbose)
+        label, ops = select_operators_interactive(args.verbose, proxy=proxy, user_agent=ua)
         if not ops:
             print("Taranacak operatör seçilmedi, çıkılıyor.")
             return
         asyncio.run(_run(label, args.max_ops, args.max_subs, args.dns_conc,
-                         args.http_conc, not args.no_probe, args.verbose, operators=ops))
+                         args.http_conc, not args.no_probe, args.verbose, operators=ops,
+                         proxy=proxy, user_agent=ua))
     else:
         asyncio.run(_run(args.query, args.max_ops, args.max_subs, args.dns_conc,
-                         args.http_conc, not args.no_probe, args.verbose))
+                         args.http_conc, not args.no_probe, args.verbose,
+                         proxy=proxy, user_agent=ua))
 
 
 if __name__ == "__main__":

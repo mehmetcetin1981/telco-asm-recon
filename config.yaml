@@ -31,6 +31,16 @@ score:
     shadow_it: 5             # ana/grup ASN dışı (3. taraf/gölge BT)
 
 # --- Özelleştirmek istersen açıp düzenle -----------------------------------
+# --- Ağ / anonimlik --------------------------------------------------------
+# Tüm trafiği (OSINT + HTTP probe + TLS + DNS/DoH) bir proxy'den geçirip kaynak
+# IP'yi gizler. CLI'de --tor / --proxy ile de verilebilir (CLI config'i ezer).
+# network:
+#   proxy: "socks5h://127.0.0.1:9050"   # Tor. Boş = doğrudan bağlantı.
+#   tor: false                          # true + proxy boş -> socks5h://127.0.0.1:9050
+#   user_agent: ""                      # boş: anonim modda jenerik tarayıcı UA
+#   doh_url: "https://1.1.1.1/dns-query"
+#   verify_anonymity: true              # tarama öncesi gerçekten Tor'dan çıkıldığını doğrula
+
 # api_keywords:            # API/servis işaret eden subdomain kelimeleri
 #   - api
 #   - dev

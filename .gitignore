@@ -19,6 +19,10 @@ auto_probe_*.csv
 auto_probe_*.html
 *_live.json
 *_live.csv
+*_live.html
+api_discovery_*.json
+api_discovery_*.csv
+api_discovery_*.html
 
 # Yerel notlar / taslaklar
 *.txt

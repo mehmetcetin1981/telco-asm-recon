@@ -24,7 +24,8 @@ from urllib.parse import urlparse
 
 import requests
 
-from recon_common import make_session, run_concurrent, safe_get_json, setup_logging
+from recon_common import (add_network_args, make_session, resolve_doh, resolve_network,
+                          run_concurrent, safe_get_json, setup_logging)
 from recon_config import CONFIG
 
 # Yapılandırmadan (config.yaml üstüne biner) — bkz. recon_config.py
@@ -41,13 +42,22 @@ class ReconEngine:
         dns_workers: int = 40,
         source_workers: int = 4,
         verbose: bool = False,
+        proxy: str | None = None,
+        user_agent: str | None = None,
+        doh_url: str | None = None,
     ):
         self.extra_related_asns = extra_related_asns or []
         self.ip_asn_cache: dict[str, list[str]] = {}
         self.dns_workers = dns_workers
         self.source_workers = source_workers
         self.log = setup_logging(verbose)
-        self.session = make_session(retries=3, backoff=1.2)
+        # Anonim mod: proxy varsa tüm OSINT/HTTP istekleri oradan geçer ve
+        # DNS çözümleme getaddrinfo yerine DoH (proxy üzerinden) ile yapılır.
+        self.proxy = proxy
+        self.doh_url = doh_url or CONFIG.get("network", {}).get("doh_url", "https://1.1.1.1/dns-query")
+        from recon_common import DEFAULT_UA, GENERIC_UA
+        ua = user_agent or (GENERIC_UA if proxy else DEFAULT_UA)
+        self.session = make_session(retries=3, backoff=1.2, user_agent=ua, proxy=proxy)
 
     # ------------------------------------------------------------------ #
     # Operatör / ASN / prefix keşfi
@@ -247,8 +257,11 @@ class ReconEngine:
             return (-kw_hits, depth, host)
         return sorted(subdomains, key=score)
 
-    @staticmethod
-    def resolve_host(host: str) -> list[str]:
+    def resolve_host(self, host: str) -> list[str]:
+        # Anonim mod: DoH (HTTPS) ile çöz -> istek proxied session'dan geçer,
+        # yani DNS de Tor'dan gider; yerel getaddrinfo DNS sızıntısı olmaz.
+        if self.proxy:
+            return resolve_doh(self.session, host, self.doh_url)
         ips = set()
         try:
             for info in socket.getaddrinfo(host, None):
@@ -464,9 +477,28 @@ def write_html(report: list[dict], query: str, path: str) -> str:
  .dis{{background:#2a2f3a;color:#9aa4b8}} .yok{{background:#3a1d1d;color:#f87171}}
  .wild{{background:#2a1d3a;color:#c084fc}}
  .kw{{color:#60a5fa;font-size:12px}} .api{{color:#4ade80;font-weight:600}}
+ td a{{color:inherit;text-decoration:none}} td a:hover{{text-decoration:underline}}
+ .filters{{display:flex;gap:10px;margin:0 28px 10px;flex-wrap:wrap;align-items:center}}
+ .filters input,.filters select{{background:#161a22;color:#e6e6e6;border:1px solid #2a2f3a;
+   border-radius:8px;padding:7px 10px;font-size:13px}}
+ .filters input{{min-width:240px;flex:1}}
+ .filters label{{color:#aeb6c7;font-size:13px;display:flex;align-items:center;gap:5px}}
+ .filters .cnt{{color:#8a92a6;font-size:12px;margin-left:auto}}
+ tr.hide{{display:none}}
 </style></head><body>
 <header><h1>Saldırı Yüzeyi Raporu — {esc(query)}</h1>
-<div class="sub">Üretim: {now} · Operatör sayısı: {len(report)}</div></header>"""]
+<div class="sub">Üretim: {now} · Operatör sayısı: {len(report)}</div></header>
+<div class="filters">
+ <input id="q" type="search" placeholder="Ara: host veya anahtar kelime...">
+ <select id="fcls">
+  <option value="">Sınıf: hepsi</option>
+  <option value="ANA-ASN">ANA-ASN</option><option value="GRUP-ASN">GRUP-ASN</option>
+  <option value="DIŞ/CDN">DIŞ/CDN</option><option value="WILDCARD">WILDCARD</option>
+  <option value="ÇÖZÜLEMEDİ">ÇÖZÜLEMEDİ</option>
+ </select>
+ <label><input id="fapi" type="checkbox"> Yalnız API adayı</label>
+ <span class="cnt" id="cnt"></span>
+</div>"""]
 
     for entry in report:
         op, summ = entry["operator"], entry["summary"]
@@ -492,13 +524,36 @@ def write_html(report: list[dict], query: str, path: str) -> str:
                 cls, label = "dis", "DIŞ/CDN"
             else:
                 cls, label = "yok", "ÇÖZÜLEMEDİ"
-            host_html = f'<span class="api">{esc(s["host"])}</span>' if s["is_api_candidate"] else esc(s["host"])
-            parts.append(f"""<tr><td>{host_html}</td><td><span class="tag {cls}">{label}</span></td>
+            inner = f'<span class="api">{esc(s["host"])}</span>' if s["is_api_candidate"] else esc(s["host"])
+            # Tıklanınca yeni sekmede açılır (analistin tarayıcısından doğrudan gider)
+            host_html = (f'<a href="https://{esc(s["host"])}" target="_blank" '
+                         f'rel="noopener noreferrer">{inner}</a>')
+            stxt = esc((s["host"] + " " + " ".join(s["matched_keywords"])).lower())
+            parts.append(f"""<tr data-cls="{label}" data-api="{1 if s['is_api_candidate'] else 0}" data-s="{stxt}"><td>{host_html}</td><td><span class="tag {cls}">{label}</span></td>
 <td>{esc(', '.join(s['resolved_ips']) or '-')}</td>
 <td class="kw">{esc(', '.join(s['matched_keywords']) or '-')}</td></tr>""")
         parts.append("</tbody></table></div>")
 
-    parts.append("</body></html>")
+    parts.append("""<script>
+(function(){
+ var q=document.getElementById('q'),fcls=document.getElementById('fcls'),
+     fapi=document.getElementById('fapi'),cnt=document.getElementById('cnt'),
+     rows=[].slice.call(document.querySelectorAll('.op tbody tr'));
+ function apply(){
+  var t=q.value.trim().toLowerCase(),cl=fcls.value,api=fapi.checked,n=0;
+  rows.forEach(function(r){
+   var ok=(!t||r.getAttribute('data-s').indexOf(t)>=0)
+        &&(!cl||r.getAttribute('data-cls')===cl)
+        &&(!api||r.getAttribute('data-api')==='1');
+   r.classList.toggle('hide',!ok); if(ok)n++;
+  });
+  cnt.textContent=n+' / '+rows.length+' host';
+ }
+ [q,fcls,fapi].forEach(function(el){el.addEventListener('input',apply);});
+ apply();
+})();
+</script>
+</body></html>""")
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
     return path
@@ -512,10 +567,17 @@ def main():
     parser.add_argument("--related-asns", type=int, nargs="*", default=[], help="Ek grup/ilişkili ASN numaraları")
     parser.add_argument("--dns-workers", type=int, default=40, help="Eşzamanlı DNS çözümleme işçi sayısı")
     parser.add_argument("-v", "--verbose", action="store_true", help="Her host için ayrıntılı (DEBUG) çıktı")
+    add_network_args(parser)
     args = parser.parse_args()
 
+    log = setup_logging(args.verbose)
+    proxy, ua, ok = resolve_network(args, log)
+    if not ok:
+        return
+
     target = args.query or input("Operatör veya ülke girin: ")
-    engine = ReconEngine(extra_related_asns=args.related_asns, dns_workers=args.dns_workers, verbose=args.verbose)
+    engine = ReconEngine(extra_related_asns=args.related_asns, dns_workers=args.dns_workers,
+                         verbose=args.verbose, proxy=proxy, user_agent=ua)
     engine.run(target, max_operators=args.max_ops, max_subdomains_per_op=args.max_subs)
 
 

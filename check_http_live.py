@@ -21,10 +21,46 @@ from datetime import datetime, timezone
 
 import requests
 
-from recon_common import make_session, run_concurrent, setup_logging
+from recon_common import (add_network_args, connect_socket, make_session,
+                           resolve_network, run_concurrent, setup_logging)
+from recon_config import CONFIG
 
 TIMEOUT = 6
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+API_KEYWORDS = tuple(CONFIG["api_keywords"])
+
+# API gateway / platform parmak izleri: etiket -> (header_adı, değer_regex)
+# Değer boşsa yalnız header'ın VARLIĞI yeterli sayılır. Hepsi küçük harfte aranır.
+GATEWAY_SIGNATURES: list[tuple[str, str, str]] = [
+    ("Kong", "server", r"kong"),
+    ("Kong", "via", r"kong"),
+    ("Apigee", "via", r"apigee"),
+    ("Apigee", "x-apigee-message-id", r""),
+    ("AWS API Gateway", "x-amzn-requestid", r""),
+    ("AWS API Gateway", "x-amz-apigw-id", r""),
+    ("Azure APIM", "ocp-apim-trace-location", r""),
+    ("Azure APIM", "x-azure-ref", r""),
+    ("WSO2", "server", r"wso2"),
+    ("Tyk", "x-ratelimit-limit", r""),
+    ("MuleSoft", "server", r"mule"),
+    ("Google ESP", "server", r"esp"),
+    ("openresty/nginx-api", "server", r"openresty"),
+    ("3scale", "x-3scale-usage", r""),
+]
+
+# İçerik tipinden "bu bir API" sinyali (gövde yerine Content-Type)
+_JSON_CT_RE = re.compile(r"application/(?:json|.*\+json|problem\+json)|application/.*(?:xml|soap)", re.I)
+# Gövde JSON/SOAP başlangıcı
+_JSON_BODY_RE = re.compile(r'^\s*[\[{].*?("error"|"message"|"status"|"code"|"data"|"errors")', re.I | re.S)
+_SOAP_BODY_RE = re.compile(r"<\?xml|<soap[:\s]|<wsdl[:\s]|<definitions", re.I)
+_HTML_BODY_RE = re.compile(r"<!doctype html|<html[\s>]", re.I)
+
+# Yanıttan toplanan, sınıflandırmada kullanılan ilgi çekici header'lar
+_SIGNAL_HEADERS = (
+    "content-type", "www-authenticate", "access-control-allow-origin",
+    "server", "via",
+)
 
 
 def _parse_cert(cert: dict, tls_ver: str) -> dict:
@@ -38,17 +74,20 @@ def _parse_cert(cert: dict, tls_ver: str) -> dict:
     }
 
 
-def grab_tls(host: str, port: int = 443, timeout: int = 5) -> dict | None:
+def grab_tls(host: str, port: int = 443, timeout: int = 5, proxy: str | None = None) -> dict | None:
     """
     HTTPS sertifika özeti. Python getpeercert() yalnızca DOĞRULANMIŞ
     bağlantıda ayrıştırılmış sertifika döndürür; bu yüzden önce doğrulamalı
     dener (tam alanlar), başarısız olursa (self-signed/expired/hostname)
     doğrulamasız bağlanıp en azından TLS sürümünü ve doğrulama hatasını kaydeder.
+
+    proxy verilirse ham TLS soketi de SOCKS/HTTP proxy'den (uzak DNS ile) geçer;
+    böylece sertifika çekerken bile kaynak IP ve DNS sızmaz.
     """
     # 1) Doğrulamalı: tam sertifika alanları
     try:
         ctx = ssl.create_default_context()
-        with socket.create_connection((host, port), timeout=timeout) as sock:
+        with connect_socket(host, port, timeout, proxy) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 return _parse_cert(ssock.getpeercert() or {}, ssock.version())
     except ssl.SSLCertVerificationError as exc:
@@ -61,7 +100,7 @@ def grab_tls(host: str, port: int = 443, timeout: int = 5) -> dict | None:
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        with socket.create_connection((host, port), timeout=timeout) as sock:
+        with connect_socket(host, port, timeout, proxy) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 return {"tls_version": ssock.version(), "subject_cn": "",
                         "issuer": "", "not_after": "", "verify_error": verify_err}
@@ -74,23 +113,32 @@ def probe_scheme(session: requests.Session, scheme: str, host: str) -> dict:
     try:
         resp = session.head(url, timeout=TIMEOUT, allow_redirects=True, verify=False)
         title = ""
-        if resp.status_code in (405, 501):  # bazı sunucular HEAD kabul etmez
-            resp = session.get(url, timeout=TIMEOUT, allow_redirects=True, stream=True, verify=False)
-        if scheme == "https" or resp.status_code < 400:
-            # başlık için küçük bir GET (yalnızca ilk parça)
-            try:
-                g = session.get(url, timeout=TIMEOUT, allow_redirects=True, stream=True, verify=False)
-                chunk = next(g.iter_content(4096), b"")
-                m = TITLE_RE.search(chunk.decode("utf-8", "ignore"))
-                title = m.group(1).strip()[:120] if m else ""
-                g.close()
-            except Exception:
-                pass
+        headers = resp.headers
+        body_sample = ""
+        # Küçük bir GET: başlık + içerik tipi + gövde örneği + güncel header'lar.
+        # (Parmak izi için her zaman denenir; yalnız ilk ~4 KB okunur.)
+        try:
+            g = session.get(url, timeout=TIMEOUT, allow_redirects=True, stream=True, verify=False)
+            chunk = next(g.iter_content(4096), b"")
+            text = chunk.decode("utf-8", "ignore")
+            m = TITLE_RE.search(text)
+            title = m.group(1).strip()[:120] if m else ""
+            body_sample = text[:600]
+            headers = g.headers  # GET header'ları genelde daha temsili
+            if isinstance(g.status_code, int):
+                resp = g  # status/final_url için GET yanıtını kullan
+            g.close()
+        except Exception:
+            pass
+        sig = {k: headers.get(k, "") for k in _SIGNAL_HEADERS if headers.get(k)}
         return {
             "status": resp.status_code,
             "final_url": resp.url,
-            "server": resp.headers.get("Server", ""),
+            "server": headers.get("Server", ""),
             "title": title,
+            "content_type": headers.get("Content-Type", ""),
+            "signals": sig,
+            "body_sample": body_sample,
         }
     except requests.exceptions.ConnectTimeout:
         return {"status": "TIMEOUT", "error": "ConnectTimeout"}
@@ -102,12 +150,97 @@ def probe_scheme(session: requests.Session, scheme: str, host: str) -> dict:
         return {"status": "ERR", "error": str(exc)[:100]}
 
 
-def probe_host(session: requests.Session, host: str) -> dict:
+def _detect_gateway(signals: dict) -> str | None:
+    """İlgi çekici header'lardan API gateway/platform parmak izi çıkarır."""
+    low = {k.lower(): str(v).lower() for k, v in (signals or {}).items()}
+    for label, hdr, val_re in GATEWAY_SIGNATURES:
+        if hdr in low and (not val_re or re.search(val_re, low[hdr])):
+            return label
+    return None
+
+
+def classify_api(host: str, scheme_results: dict) -> dict:
+    """
+    Yanıt sinyallerinden ana sınıflandırma: API (kesin) / API (olası) / Web.
+    Hiçbir aktif istismar yok — yalnız dönen Content-Type, header ve ilk gövde
+    parçası okunur. Döner: {verdict, confidence, gateway, signals[]}
+    """
+    reasons: list[str] = []
+    gateway = None
+    strong = False   # -> API (kesin)
+    weak = False     # -> API (olası)
+
+    merged_signals: dict = {}
+    for scheme in ("https", "http"):
+        r = scheme_results.get(scheme) or {}
+        if not isinstance(r.get("status"), int):
+            continue
+        merged_signals.update(r.get("signals", {}))
+
+        ct = r.get("content_type", "")
+        body = r.get("body_sample", "")
+
+        if _JSON_CT_RE.search(ct):
+            strong = True
+            reasons.append(f"Content-Type: {ct.split(';')[0]}")
+        if "www-authenticate" in {k.lower() for k in r.get("signals", {})}:
+            wa = r["signals"].get("www-authenticate") or r["signals"].get("WWW-Authenticate", "")
+            weak = True
+            if "bearer" in str(wa).lower():
+                strong = True
+                reasons.append("WWW-Authenticate: Bearer (token API)")
+            else:
+                reasons.append(f"WWW-Authenticate: {str(wa)[:30]}")
+        if body:
+            if _SOAP_BODY_RE.search(body):
+                strong = True
+                reasons.append("SOAP/XML gövde")
+            elif _JSON_BODY_RE.search(body) and not _HTML_BODY_RE.search(body):
+                weak = True
+                reasons.append("JSON gövde (hata/mesaj alanları)")
+
+    gateway = _detect_gateway(merged_signals)
+    if gateway:
+        strong = True
+        reasons.append(f"API gateway: {gateway}")
+
+    if "access-control-allow-origin" in {k.lower() for k in merged_signals}:
+        weak = True
+        reasons.append("CORS header (ACAO) var")
+
+    # Host adı anahtar kelimesi (zayıf sinyal)
+    sub_part = host.split(".")[0] if "." in host else host
+    host_kw = [k for k in API_KEYWORDS if k in sub_part]
+    if host_kw:
+        weak = True
+        reasons.append(f"host adı ipucu: {','.join(host_kw[:3])}")
+
+    # Tekrarları ele (https + http aynı sinyali eklemiş olabilir), sıra korunur
+    reasons = list(dict.fromkeys(reasons))
+
+    if strong:
+        verdict, confidence = "API", "kesin"
+    elif weak:
+        verdict, confidence = "API", "olası"
+    else:
+        verdict, confidence = "Web", "-"
+
+    return {"verdict": verdict, "confidence": confidence,
+            "gateway": gateway, "signals": reasons}
+
+
+def probe_host(session: requests.Session, host: str, proxy: str | None = None) -> dict:
     https = probe_scheme(session, "https", host)
     http = probe_scheme(session, "http", host)
-    tls = grab_tls(host) if isinstance(https.get("status"), int) else None
+    tls = grab_tls(host, proxy=proxy) if isinstance(https.get("status"), int) else None
     is_live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
-    return {"host": host, "live": is_live, "https": https, "http": http, "tls": tls}
+    api = classify_api(host, {"https": https, "http": http}) if is_live else {
+        "verdict": "-", "confidence": "-", "gateway": None, "signals": []}
+    # Gövde örneği yalnız sınıflandırma içindi; çıktıya yazma (boyut/gizlilik)
+    for r in (https, http):
+        r.pop("body_sample", None)
+    return {"host": host, "live": is_live, "api": api,
+            "https": https, "http": http, "tls": tls}
 
 
 def load_hosts(json_path: str) -> list[str]:
@@ -128,53 +261,72 @@ def main():
     parser.add_argument("--workers", type=int, default=30, help="Eşzamanlı probe işçi sayısı")
     parser.add_argument("--out", default=None, help="Sonuç JSON yolu (varsayılan: <girdi>_live.json)")
     parser.add_argument("-v", "--verbose", action="store_true")
+    add_network_args(parser)
     args = parser.parse_args()
 
     log = setup_logging(args.verbose)
     requests.packages.urllib3.disable_warnings()
-    session = make_session(retries=2, backoff=0.5, pool_size=args.workers * 2)
+    proxy, ua, ok = resolve_network(args, log)
+    if not ok:
+        return
+    session = make_session(retries=2, backoff=0.5, pool_size=args.workers * 2,
+                           user_agent=ua, proxy=proxy)
 
     hosts = load_hosts(args.json_path)
     log.info("%d API adayı HTTP/HTTPS yönünden eşzamanlı yoklanıyor (%d işçi)...", len(hosts), args.workers)
 
-    results = list(run_concurrent(lambda h: probe_host(session, h), hosts,
+    results = list(run_concurrent(lambda h: probe_host(session, h, proxy), hosts,
                                   max_workers=args.workers, desc="probe", logger=log))
     results.sort(key=lambda r: (not r["live"], r["host"]))
 
     live_count = 0
+    live_api = 0
     for r in results:
         hs, ht = r["https"].get("status"), r["http"].get("status")
         if r["live"]:
             live_count += 1
             tls = r["tls"] or {}
+            api = r.get("api") or {}
+            api_tag = ""
+            if api.get("verdict") == "API":
+                live_api += 1
+                gw = f"/{api['gateway']}" if api.get("gateway") else ""
+                api_tag = f" | [API:{api['confidence']}{gw}]"
             extra = f" | TLS: {tls.get('subject_cn','')} ({tls.get('issuer','')})" if tls else ""
             title = f' | "{r["https"].get("title") or r["http"].get("title")}"' if (r["https"].get("title") or r["http"].get("title")) else ""
-            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s", r["host"], str(hs), str(ht), extra, title)
+            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s%s", r["host"], str(hs), str(ht), api_tag, extra, title)
         else:
             log.info("[KAPALI] %-36s | HTTPS:%-10s HTTP:%-10s", r["host"], str(hs), str(ht))
 
     out_json = args.out or args.json_path.rsplit(".", 1)[0] + "_live.json"
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump({"generated": datetime.now(timezone.utc).isoformat(),
-                   "total": len(hosts), "live": live_count, "results": results},
+                   "total": len(hosts), "live": live_count, "live_api": live_api,
+                   "results": results},
                   f, ensure_ascii=False, indent=2)
 
     out_csv = out_json.rsplit(".", 1)[0] + ".csv"
     with open(out_csv, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["host", "live", "https_status", "http_status", "server", "title",
+        w.writerow(["host", "live", "api_verdict", "api_confidence", "api_gateway", "api_signals",
+                    "https_status", "http_status", "server", "content_type", "title",
                     "final_url", "tls_cn", "tls_issuer", "tls_not_after", "tls_verify_error"])
         for r in results:
             tls = r["tls"] or {}
+            api = r.get("api") or {}
             w.writerow([r["host"], "evet" if r["live"] else "hayır",
+                        api.get("verdict", ""), api.get("confidence", ""), api.get("gateway") or "",
+                        " | ".join(api.get("signals", [])),
                         r["https"].get("status"), r["http"].get("status"),
                         r["https"].get("server") or r["http"].get("server", ""),
+                        r["https"].get("content_type") or r["http"].get("content_type", ""),
                         r["https"].get("title") or r["http"].get("title", ""),
                         r["https"].get("final_url") or r["http"].get("final_url", ""),
                         tls.get("subject_cn", ""), tls.get("issuer", ""), tls.get("not_after", ""),
                         tls.get("verify_error", "")])
 
-    log.info("Tamamlandı. Canlı: %d/%d | Çıktı: %s | %s", live_count, len(hosts), out_json, out_csv)
+    log.info("Tamamlandı. Canlı: %d/%d | API: %d | Çıktı: %s | %s",
+             live_count, len(hosts), live_api, out_json, out_csv)
 
 
 if __name__ == "__main__":

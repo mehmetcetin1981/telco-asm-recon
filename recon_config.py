@@ -38,6 +38,34 @@ DEFAULTS: dict = {
     },
     # Grup/iştirak ASN eşleştirmeleri: {ana_asn: [ilişkili_asn, ...]}  (varsayılan boş)
     "related_asns": {},
+    # --- Ağ / anonimlik ----------------------------------------------------
+    # Tüm istekleri (OSINT kaynakları + HTTP probe + TLS + DNS) bir proxy'den
+    # geçirip kaynak IP'yi gizler. CLI'de --tor / --proxy ile de verilebilir.
+    "network": {
+        "proxy": "",            # örn. "socks5h://127.0.0.1:9050" (Tor). Boş = doğrudan.
+        "tor": False,           # True ve proxy boşsa -> socks5h://127.0.0.1:9050
+        "user_agent": "",       # boş: anonim modda jenerik tarayıcı UA, aksi halde proje UA
+        # DNS sızıntısını önlemek için yerel getaddrinfo yerine DoH (HTTPS) — proxy'den geçer
+        "doh_url": "https://1.1.1.1/dns-query",
+        # proxy/tor etkinse tarama öncesi gerçekten Tor'dan çıkıldığını doğrula
+        "verify_anonymity": True,
+    },
+    # --- API keşfi (pasif) -------------------------------------------------
+    # api_discovery.py: arşiv (Wayback CDX) URL'lerinden API endpoint'i işaret
+    # eden yol desenleri. Büyük/küçük harf duyarsız regex (path üzerinde).
+    "api_discovery": {
+        "path_patterns": [
+            r"/api(?:/|$)", r"/apis(?:/|$)", r"/rest(?:/|$)", r"/soap(?:/|$)",
+            r"/graphql", r"/v[0-9]+(?:/|$)", r"/oauth", r"/token(?:/|$)",
+            r"/\.well-known/", r"swagger", r"openapi", r"api-docs",
+            r"\.wsdl", r"[?&]wsdl", r"/gateway(?:/|$)", r"/gw(?:/|$)",
+            r"/mobile/", r"/partner", r"/b2b", r"/m2m", r"/sdk",
+        ],
+        # Endpoint "kesin API dokümanı" sayılan yollar (daha yüksek önem)
+        "doc_markers": ["swagger", "openapi", "api-docs", "wsdl"],
+        # Wayback CDX'ten çekilecek azami kayıt (host başına)
+        "cdx_limit": 20000,
+    },
     # Risk skorlama
     "score": {
         "nonprod": ["dev", "test", "sandbox", "stage", "staging", "preprod", "uat", "qa", "demo"],
