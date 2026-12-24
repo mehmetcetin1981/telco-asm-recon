@@ -40,6 +40,29 @@ PATH_PATTERNS = [re.compile(p, re.I) for p in _AD.get("path_patterns", [])]
 DOC_MARKERS = tuple(m.lower() for m in _AD.get("doc_markers", []))
 CDX_LIMIT = int(_AD.get("cdx_limit", 20000))
 
+# GSMA Open Gateway / CAMARA (telekoma özel)
+_CAM = CONFIG.get("camara", {})
+CAMARA_APIS: dict[str, str] = _CAM.get("apis", {})
+PORTAL_KEYWORDS = tuple(k.lower() for k in _CAM.get("portal_keywords", []))
+# slug'ı yol segmenti olarak yakala: /sim-swap/ , /sim-swap/v0/...
+_CAMARA_RE = {slug: re.compile(r"(?:^|/)" + re.escape(slug) + r"(?:/|$)", re.I)
+              for slug in CAMARA_APIS}
+
+
+def camara_family(url: str) -> str | None:
+    """URL yolu bir CAMARA API ailesine işaret ediyorsa okunur adını döndürür."""
+    path = urlparse(url).path
+    for slug, rx in _CAMARA_RE.items():
+        if rx.search(path):
+            return CAMARA_APIS[slug]
+    return None
+
+
+def is_portal_host(host: str) -> bool:
+    """Host, bir geliştirici/Open Gateway portalını mı işaret ediyor?"""
+    label = host.split(".")[0].lower()
+    return any(k in label for k in PORTAL_KEYWORDS)
+
 # Endpoint türü etiketleme (öncelik sırasıyla)
 _TYPE_RULES: list[tuple[str, re.Pattern]] = [
     ("doküman", re.compile(r"swagger|openapi|api-docs|wsdl", re.I)),
@@ -54,6 +77,8 @@ _TYPE_RULES: list[tuple[str, re.Pattern]] = [
 
 
 def classify_endpoint(url: str) -> str:
+    if camara_family(url):
+        return "camara"  # telekoma özel; en yüksek öncelik
     path = urlparse(url).path + ("?" + urlparse(url).query if urlparse(url).query else "")
     for label, rx in _TYPE_RULES:
         if rx.search(path):
@@ -64,7 +89,7 @@ def classify_endpoint(url: str) -> str:
 def is_api_url(url: str) -> bool:
     parsed = urlparse(url)
     hay = parsed.path + ("?" + parsed.query if parsed.query else "")
-    return any(p.search(hay) for p in PATH_PATTERNS)
+    return bool(camara_family(url)) or any(p.search(hay) for p in PATH_PATTERNS)
 
 
 def is_doc_url(url: str) -> bool:
@@ -108,6 +133,7 @@ def fetch_wayback(session, domain: str, logger) -> tuple[str, list[dict], str | 
             "host": urlparse(orig).netloc.lower().split(":")[0],
             "type": classify_endpoint(orig),
             "is_doc": is_doc_url(orig),
+            "camara": camara_family(orig) or "",
             "archived_status": row[idx["statuscode"]] if "statuscode" in idx else "",
             "mimetype": row[idx["mimetype"]] if "mimetype" in idx else "",
             "last_seen": row[idx["timestamp"]] if "timestamp" in idx else "",
@@ -154,6 +180,11 @@ def write_outputs(results: dict[str, list[dict]], base: str, logger) -> dict[str
     for e in flat:
         by_type[e["type"]] += 1
 
+    # GSMA Open Gateway / CAMARA özeti
+    camara_apis = sorted({e["camara"] for e in flat if e.get("camara")})
+    portals = sorted({h for h in hosts if is_portal_host(h)})
+    is_open_gateway = bool(camara_apis or portals)
+
     json_path = base + ".json"
     with open(json_path, "w", encoding="utf-8") as f:
         json.dump({
@@ -165,6 +196,9 @@ def write_outputs(results: dict[str, list[dict]], base: str, logger) -> dict[str
                 "unique_hosts": len(hosts),
                 "doc_exposures": len(docs),
                 "by_type": dict(by_type),
+                "open_gateway": is_open_gateway,
+                "camara_apis": camara_apis,
+                "developer_portals": portals,
             },
             "hosts": hosts,
             "endpoints": flat,
@@ -173,25 +207,41 @@ def write_outputs(results: dict[str, list[dict]], base: str, logger) -> dict[str
     csv_path = base + ".csv"
     with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["domain", "host", "type", "is_doc", "archived_status",
+        w.writerow(["domain", "host", "type", "camara_api", "is_doc", "archived_status",
                     "mimetype", "last_seen", "url"])
         for e in flat:
-            w.writerow([e["domain"], e["host"], e["type"], "evet" if e["is_doc"] else "hayır",
+            w.writerow([e["domain"], e["host"], e["type"], e.get("camara", ""),
+                        "evet" if e["is_doc"] else "hayır",
                         e["archived_status"], e["mimetype"], e["last_seen"], e["url"]])
 
     html_path = base + ".html"
-    write_html(flat, hosts, docs, dict(by_type), html_path)
+    write_html(flat, hosts, docs, dict(by_type), html_path,
+               camara_apis=camara_apis, portals=portals)
 
-    logger.info("Özet: %d endpoint | %d host | %d doküman ifşası | tipler: %s",
-                len(flat), len(hosts), len(docs),
+    if is_open_gateway:
+        logger.info("  [GSMA Open Gateway/CAMARA] API'ler: %s | portallar: %s",
+                    ", ".join(camara_apis) or "-", ", ".join(portals) or "-")
+    logger.info("Özet: %d endpoint | %d host | %d doküman ifşası | CAMARA: %d | tipler: %s",
+                len(flat), len(hosts), len(docs), len(camara_apis),
                 ", ".join(f"{k}:{v}" for k, v in sorted(by_type.items())) or "-")
     return {"json": json_path, "csv": csv_path, "html": html_path}
 
 
-def write_html(flat, hosts, docs, by_type, path):
+def write_html(flat, hosts, docs, by_type, path, camara_apis=None, portals=None):
     esc = html.escape
+    camara_apis = camara_apis or []
+    portals = portals or []
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     type_chips = " ".join(f'<span class="chip">{esc(k)}: {v}</span>' for k, v in sorted(by_type.items()))
+    og_banner = ""
+    if camara_apis or portals:
+        bits = []
+        if camara_apis:
+            bits.append("CAMARA API'leri: <b>" + esc(", ".join(camara_apis)) + "</b>")
+        if portals:
+            bits.append("Geliştirici portalı: <b>" + esc(", ".join(portals)) + "</b>")
+        og_banner = ('<div class="og">📡 <b>GSMA Open Gateway / CAMARA tespit edildi.</b> '
+                     + " · ".join(bits) + "</div>")
     type_opts = "".join(f'<option value="{esc(k)}">{esc(k)} ({v})</option>'
                         for k, v in sorted(by_type.items()))
     host_opts = "".join(f'<option value="{esc(h)}">{esc(h)}</option>' for h in hosts)
@@ -210,8 +260,11 @@ def write_html(flat, hosts, docs, by_type, path):
  th{{color:#8a92a6;font-weight:600;position:sticky;top:0;background:#1c2230}}
  .tag{{padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;background:#2a2f3a;color:#9aa4b8}}
  .doc{{background:#163a2b;color:#4ade80}}
+ .cam{{background:#2a1d3a;color:#c084fc}}
  a{{color:#60a5fa;word-break:break-all}} .host{{color:#fbbf24}}
  .note{{color:#8a92a6;font-size:12px;margin-top:6px}}
+ .og{{background:rgba(192,132,252,.1);border:1px solid rgba(192,132,252,.35);color:#d8b4fe;
+   padding:11px 14px;border-radius:10px;font-size:13px;margin:12px 0}}
  .filters{{display:flex;gap:10px;margin:14px 0 4px;flex-wrap:wrap;align-items:center}}
  .filters input,.filters select{{background:#161a22;color:#e6e6e6;border:1px solid #2a2f3a;
    border-radius:8px;padding:7px 10px;font-size:13px}}
@@ -224,6 +277,7 @@ def write_html(flat, hosts, docs, by_type, path):
 <div class="sub">Üretim: {now} · Kaynak: web.archive.org CDX (hedefe istek YOK) ·
  {len(flat)} endpoint · {len(hosts)} host · {len(docs)} doküman ifşası</div></header>
 <div class="wrap">
+{og_banner}
 <div>{type_chips}</div>
 <div class="note">⚠ Bu uçlar yalnızca web arşivinde GÖRÜLDÜĞÜ için listelenir; canlılık
  doğrulanmamıştır. Yetkili kapsamda canlılık için host'ları check_http_live.py'ye verin.</div>
@@ -232,18 +286,22 @@ def write_html(flat, hosts, docs, by_type, path):
  <select id="ftype"><option value="">Tip: hepsi</option>{type_opts}</select>
  <select id="fhost"><option value="">Host: hepsi</option>{host_opts}</select>
  <label><input id="fdoc" type="checkbox"> Yalnız doküman ifşası</label>
+ <label><input id="fcam" type="checkbox"> Yalnız CAMARA</label>
  <span class="cnt" id="cnt"></span>
 </div>
-<table id="tbl"><thead><tr><th>Tip</th><th>Host</th><th>Endpoint (arşiv URL)</th>
+<table id="tbl"><thead><tr><th>Tip</th><th>CAMARA API</th><th>Host</th><th>Endpoint (arşiv URL)</th>
 <th>Arşiv durum</th><th>MIME</th></tr></thead><tbody>"""]
     for e in flat:
-        tcls = "tag doc" if e["is_doc"] else "tag"
+        tcls = "tag doc" if e["is_doc"] else ("tag cam" if e.get("camara") else "tag")
         tlabel = ("DOKÜMAN · " + e["type"]) if e["is_doc"] else e["type"]
-        stxt = esc((e["host"] + " " + e["url"] + " " + e["type"]).lower())
+        cam = e.get("camara", "")
+        cam_cell = f'<span class="tag cam">{esc(cam)}</span>' if cam else '<span class="note">–</span>'
+        stxt = esc((e["host"] + " " + e["url"] + " " + e["type"] + " " + cam).lower())
         parts.append(
             f'<tr data-type="{esc(e["type"])}" data-host="{esc(e["host"])}" '
-            f'data-doc="{1 if e["is_doc"] else 0}" data-s="{stxt}">'
+            f'data-doc="{1 if e["is_doc"] else 0}" data-cam="{1 if cam else 0}" data-s="{stxt}">'
             f'<td><span class="{tcls}">{esc(tlabel)}</span></td>'
+            f'<td>{cam_cell}</td>'
             f'<td class="host">{esc(e["host"])}</td>'
             f'<td><a href="{esc(e["url"])}" target="_blank" rel="noopener noreferrer">{esc(e["url"][:160])}</a></td>'
             f'<td>{esc(str(e["archived_status"]))}</td>'
@@ -253,20 +311,21 @@ def write_html(flat, hosts, docs, by_type, path):
 (function(){
  var q=document.getElementById('q'),ft=document.getElementById('ftype'),
      fh=document.getElementById('fhost'),fd=document.getElementById('fdoc'),
-     cnt=document.getElementById('cnt'),
+     fc=document.getElementById('fcam'),cnt=document.getElementById('cnt'),
      rows=[].slice.call(document.querySelectorAll('#tbl tbody tr'));
  function apply(){
-  var t=q.value.trim().toLowerCase(),ty=ft.value,ho=fh.value,doc=fd.checked,n=0;
+  var t=q.value.trim().toLowerCase(),ty=ft.value,ho=fh.value,doc=fd.checked,cam=fc.checked,n=0;
   rows.forEach(function(r){
    var ok=(!t||r.getAttribute('data-s').indexOf(t)>=0)
         &&(!ty||r.getAttribute('data-type')===ty)
         &&(!ho||r.getAttribute('data-host')===ho)
-        &&(!doc||r.getAttribute('data-doc')==='1');
+        &&(!doc||r.getAttribute('data-doc')==='1')
+        &&(!cam||r.getAttribute('data-cam')==='1');
    r.classList.toggle('hide',!ok); if(ok)n++;
   });
   cnt.textContent=n+' / '+rows.length+' endpoint';
  }
- [q,ft,fh,fd].forEach(function(el){el.addEventListener('input',apply);});
+ [q,ft,fh,fd,fc].forEach(function(el){el.addEventListener('input',apply);});
  apply();
 })();
 </script>

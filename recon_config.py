@@ -66,6 +66,39 @@ DEFAULTS: dict = {
         # Wayback CDX'ten çekilecek azami kayıt (host başına)
         "cdx_limit": 20000,
     },
+    # --- Telekoma özel: GSMA Open Gateway / CAMARA API tespiti -------------
+    # Operatörlerin yayımladığı standart ağ API'leri (SIM Swap, Number
+    # Verification, Device Location, QoD...). Yol/segment eşleşmesiyle tanınır.
+    "camara": {
+        # CAMARA API aile slug'ı -> okunur ad
+        "apis": {
+            "sim-swap": "SIM Swap",
+            "number-verification": "Number Verification",
+            "location-verification": "Location Verification",
+            "location-retrieval": "Location Retrieval",
+            "device-location": "Device Location",
+            "geofencing": "Geofencing",
+            "device-status": "Device Status",
+            "device-reachability-status": "Device Reachability",
+            "connected-network-type": "Connected Network Type",
+            "roaming-status": "Roaming Status",
+            "qod": "Quality on Demand",
+            "qos-profiles": "QoS Profiles",
+            "one-time-password-sms": "OTP SMS",
+            "otp-validation": "OTP Validation",
+            "carrier-billing": "Carrier Billing",
+            "kyc-match": "KYC Match",
+            "kyc-age-verification": "KYC Age Verification",
+            "kyc-tenure": "KYC Tenure",
+            "call-forwarding-signal": "Call Forwarding Signal",
+            "home-devices-qod": "Home Devices QoD",
+            "device-swap": "Device Swap",
+            "population-density-data": "Population Density Data",
+        },
+        # Geliştirici/Open Gateway portalını işaret eden subdomain kelimeleri
+        "portal_keywords": ["developer", "devportal", "apiportal", "api-portal",
+                            "camara", "opengateway", "open-gateway", "devhub", "apigee"],
+    },
     # --- API dokümanı ifşa kontrolü (AKTİF, varsayılan KAPALI) --------------
     # check_http_live --api-docs ile açılır. Her canlı host'ta SADECE bu bilinen
     # yollara tek GET atılır; yol kaba kuvveti / auth denemesi / fuzzing YOKTUR.

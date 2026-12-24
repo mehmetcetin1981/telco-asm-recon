@@ -138,6 +138,14 @@ python api_discovery.py --from-json auto_probe_v3_<sorgu>.json   # keşiften kö
 > host'ları `check_http_live.py`'ye verebilirsiniz. Hiçbir endpoint çağrılmaz,
 > kimlik doğrulaması denenmez, yol kaba kuvveti yapılmaz.
 
+**GSMA Open Gateway / CAMARA tespiti** — `api_discovery.py`, telekoma özel
+standart ağ API'lerini (SIM Swap, Number Verification, Device Location, Quality
+on Demand, KYC Match, OTP SMS…) yol segmentinden tanır; geliştirici portallarını
+(`developer.*`, `apiportal.*`, `apigee.*`…) işaretler. Bir operatörde bunlar
+görülürse çıktıda **"Open Gateway / CAMARA tespit edildi"** özeti, HTML'de ayrı
+**CAMARA API** sütunu + "Yalnız CAMARA" filtresi üretilir. Operatör saldırı
+yüzeyinin en kritik ve en az incelenen katmanıdır.
+
 **3. API dokümanı ifşa kontrolü** (`--api-docs`, AKTİF, varsayılan **kapalı**) —
 tek aktif adımdır: her **canlı** host'ta yalnız bilinen birkaç dokümantasyon
 yoluna **tek GET** atar (`/swagger.json`, `/openapi.json`, `/v2|v3/api-docs`,
