@@ -1,0 +1,42 @@
+"""api_discovery sınıflandırma + CAMARA birim testleri — ağ yok."""
+from api_discovery import (is_api_url, classify_endpoint, is_doc_url,
+                           camara_family, is_portal_host)
+
+
+def test_is_api_url():
+    assert is_api_url("https://api.ex.com/v2/users")
+    assert is_api_url("https://ex.com/swagger.json")
+    assert is_api_url("https://ex.com/graphql")
+    assert not is_api_url("https://ex.com/about-us")
+    assert not is_api_url("https://ex.com/logo.png")
+
+
+def test_classify_endpoint():
+    assert classify_endpoint("https://ex.com/openapi.json") == "doküman"
+    assert classify_endpoint("https://ex.com/v1/users") == "sürümlü-rest"
+    assert classify_endpoint("https://ex.com/api/users") == "rest/api"
+    assert classify_endpoint("https://ex.com/.well-known/x") == "auth/oauth"
+
+
+def test_is_doc_url():
+    assert is_doc_url("https://ex.com/swagger-ui/index.html")
+    assert is_doc_url("https://ex.com/services/billing?wsdl")
+    assert not is_doc_url("https://ex.com/api/v1/x")
+
+
+def test_camara_family():
+    assert camara_family("https://api.op.com/sim-swap/v0/check") == "SIM Swap"
+    assert camara_family("https://op.com/number-verification/v1/verify") == "Number Verification"
+    assert camara_family("https://op.com/qod/v0/sessions") == "Quality on Demand"
+    assert camara_family("https://op.com/about") is None
+
+
+def test_camara_classified_as_camara_type():
+    assert classify_endpoint("https://op.com/sim-swap/v0/check") == "camara"
+    assert is_api_url("https://op.com/kyc-match/v0/match")
+
+
+def test_portal_host():
+    assert is_portal_host("developer.op.com")
+    assert is_portal_host("apigee.op.com")
+    assert not is_portal_host("www.op.com")

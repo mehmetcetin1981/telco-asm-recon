@@ -1,0 +1,57 @@
+"""check_http_live.classify_api + _doc_exposed birim testleri — ağ yok."""
+from check_http_live import classify_api, _doc_exposed, _detect_gateway
+
+
+def _scheme(status=200, ct="text/html", signals=None, body=""):
+    return {"status": status, "content_type": ct, "signals": signals or {}, "body_sample": body}
+
+
+def test_json_content_type_is_sure_api():
+    r = classify_api("api.ex.com", {"https": _scheme(ct="application/json",
+                     signals={"content-type": "application/json"}, body='{"x":1}'), "http": {}})
+    assert r["verdict"] == "API" and r["confidence"] == "kesin"
+
+
+def test_bearer_is_sure_api():
+    r = classify_api("x.ex.com", {"https": _scheme(status=401,
+                     signals={"www-authenticate": "Bearer realm=x"}), "http": {}})
+    assert r["verdict"] == "API" and r["confidence"] == "kesin"
+
+
+def test_gateway_kong_detected():
+    assert _detect_gateway({"via": "kong/3.4"}) == "Kong"
+    r = classify_api("gw.ex.com", {"https": _scheme(signals={"via": "kong/3.4"}), "http": {}})
+    assert r["gateway"] == "Kong" and r["confidence"] == "kesin"
+
+
+def test_cors_only_is_maybe():
+    r = classify_api("cdn.ex.com", {"https": _scheme(ct="image/png",
+                     signals={"access-control-allow-origin": "*"}), "http": {}})
+    assert r["verdict"] == "API" and r["confidence"] == "olası"
+
+
+def test_host_keyword_is_maybe():
+    r = classify_api("portal.ex.com", {"https": _scheme(body="<!doctype html><html>"), "http": {}})
+    assert r["verdict"] == "API" and r["confidence"] == "olası"
+
+
+def test_plain_web_is_web():
+    r = classify_api("www.ex.com", {"https": _scheme(signals={"server": "nginx"},
+                     body="<!doctype html><html>hi"), "http": {}})
+    assert r["verdict"] == "Web"
+
+
+def test_doc_exposed_openapi():
+    assert _doc_exposed("openapi", 200, "application/json", '{"openapi":"3.0.0","paths":{}}')
+    assert not _doc_exposed("openapi", 200, "text/html", "<!doctype html>404")
+
+
+def test_doc_exposed_openid_and_graphql():
+    assert _doc_exposed("openid-config", 200, "application/json",
+                        '{"issuer":"x","authorization_endpoint":"y"}')
+    assert _doc_exposed("graphql", 400, "application/json",
+                        '{"errors":[{"message":"Must provide query string"}]}')
+
+
+def test_doc_not_exposed_random():
+    assert not _doc_exposed("openapi", 200, "text/html", "<html>hoşgeldiniz</html>")

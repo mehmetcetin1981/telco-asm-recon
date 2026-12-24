@@ -1,0 +1,71 @@
+"""Risk skorlama (recon_score) birim testleri — ağ yok, saf mantık."""
+from recon_score import score_asset
+
+LIVE200 = {"https": {"status": 200}, "http": {}, "tls": {}}
+
+
+def _sub(host="x.ex.com", primary=True, ips=("1.2.3.4",)):
+    return {"host": host, "in_primary_asn": primary, "in_related_asn": False,
+            "resolved_ips": list(ips)}
+
+
+def test_not_live_no_shodan_is_info():
+    r = score_asset(_sub(ips=[]), None)
+    assert r["score"] == 0 and r["severity"] == "BİLGİ"
+
+
+def test_200_only_is_low():
+    r = score_asset(_sub(), LIVE200)
+    assert r["score"] == 15 and r["severity"] == "DÜŞÜK"
+
+
+def test_nonprod_plus_200_is_med():
+    r = score_asset(_sub(host="dev.ex.com"), LIVE200)
+    assert r["score"] == 50 and r["severity"] == "ORTA"
+    assert any("non-prod" in x for x in r["reasons"])
+
+
+def test_401_does_not_add_200():
+    r = score_asset(_sub(), {"https": {"status": 401}, "http": {}, "tls": {}})
+    assert r["score"] == 0
+    assert any("401/403" in x for x in r["reasons"])
+
+
+def test_cleartext_http_adds():
+    live = {"https": {}, "http": {"status": 200, "final_url": "http://x.ex.com"}, "tls": {}}
+    r = score_asset(_sub(), live)
+    assert any("cleartext" in x for x in r["reasons"])
+
+
+def test_tls_verify_error_adds():
+    live = {"https": {"status": 200}, "http": {}, "tls": {"verify_error": "self-signed"}}
+    r = score_asset(_sub(), live)
+    assert any("TLS" in x for x in r["reasons"])
+
+
+def test_api_doc_exposed_adds_25():
+    live = {**LIVE200, "api_docs": [{"kind": "openapi", "path": "/openapi.json"}]}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 40  # 200(15) + api_doc(25)
+    assert any("doküman" in x for x in r["reasons"])
+
+
+def test_shodan_risky_port_when_not_live():
+    r = score_asset(_sub(), None, {"ports": [3389, 443], "vulns": []})
+    assert r["score"] == 15
+    assert any("RDP" in x for x in r["reasons"])
+
+
+def test_shodan_cve_when_not_live():
+    r = score_asset(_sub(), None, {"ports": [3389], "vulns": ["CVE-2021-1"]})
+    assert r["score"] == 40  # port(15) + cve(25)
+
+
+def test_shodan_combines_with_live():
+    r = score_asset(_sub(), LIVE200, {"ports": [6379], "vulns": []})
+    assert r["score"] == 30  # 200(15) + risky port(15)
+
+
+def test_shadow_it_when_external():
+    r = score_asset(_sub(primary=False), LIVE200)
+    assert any("ASN" in x for x in r["reasons"])

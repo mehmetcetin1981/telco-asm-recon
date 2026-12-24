@@ -257,6 +257,19 @@ skoru düşürür. Shodan InternetDB'den gelen açık port/CVE bilgisi de **pasi
 (Shodan'ın geçmiş taraması); bizim tarafımızdan port taraması yapılmaz ve bu
 veri anlık doğrulanmış değildir.
 
+## Test & CI
+
+Saf mantık (skorlama, API sınıflandırma, doküman tespiti, CAMARA, config
+birleştirme, bildirim eşikleri) **ağ gerektirmeden** test edilir:
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Her `push`/PR'da GitHub Actions (`.github/workflows/ci.yml`) testleri Python
+3.10–3.12 üzerinde çalıştırır.
+
 ## Lisans
 
 MIT
