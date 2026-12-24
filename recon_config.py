@@ -102,6 +102,13 @@ DEFAULTS: dict = {
             "home-devices-qod": "Home Devices QoD",
             "device-swap": "Device Swap",
             "population-density-data": "Population Density Data",
+            # GSMA Open Gateway / CAMARA listesinden (apis.io) — CAMARA'ya özgü,
+            # düşük yanlış-pozitif riskli slug'lar:
+            "scam-signal": "Scam Signal",
+            "kyc-fill-in": "KYC Fill-in",
+            "device-identifier": "Device Identifier",
+            "connectivity-insights": "Connectivity Insights",
+            "traffic-influence": "Traffic Influence",
         },
         # Geliştirici/Open Gateway portalını işaret eden subdomain kelimeleri
         "portal_keywords": ["developer", "devportal", "apiportal", "api-portal",

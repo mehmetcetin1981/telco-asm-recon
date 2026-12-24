@@ -29,6 +29,12 @@ def test_camara_family():
     assert camara_family("https://op.com/number-verification/v1/verify") == "Number Verification"
     assert camara_family("https://op.com/qod/v0/sessions") == "Quality on Demand"
     assert camara_family("https://op.com/about") is None
+    # GSMA Open Gateway listesinden eklenenler
+    assert camara_family("https://op.com/scam-signal/v0/signal") == "Scam Signal"
+    assert camara_family("https://op.com/connectivity-insights/v0/x") == "Connectivity Insights"
+    assert camara_family("https://op.com/device-identifier/v0/x") == "Device Identifier"
+    # genel ödeme slug'ı CAMARA SAYILMAZ (yanlış-pozitif önleme)
+    assert camara_family("https://shop.op.com/payment/checkout") is None
 
 
 def test_camara_classified_as_camara_type():
