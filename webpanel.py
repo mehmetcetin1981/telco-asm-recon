@@ -158,10 +158,16 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/":
             return self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
         if u.path == "/api/operators":
-            country = (parse_qs(u.query).get("country", [""])[0]).strip()
+            qs = parse_qs(u.query)
+            country = (qs.get("country", [""])[0]).strip()
             if not country:
                 return self._json({"error": "ülke gerekli"}, 400)
-            ops = ReconEngine().find_operators_peeringdb(country)
+            # Anonimlik: Tor/proxy seçiliyse operatör keşfi de (PeeringDB) oradan
+            # gitsin — aksi halde gerçek IP PeeringDB'ye sızar.
+            tor = qs.get("tor", ["0"])[0] in ("1", "true", "on")
+            proxy = resolve_proxy((qs.get("proxy", [""])[0]).strip() or None, tor=tor)
+            ua = GENERIC_UA if proxy else None
+            ops = ReconEngine(proxy=proxy, user_agent=ua).find_operators_peeringdb(country)
             ops.sort(key=lambda o: (o["name"] or "").lower())
             return self._json({"operators": ops})
         if u.path == "/api/job":
@@ -564,7 +570,7 @@ $('#btnOps').onclick=async()=>{
   const c=$('#country').value.trim(); if(!c)return;
   $('#btnOps').disabled=true; $('#btnOps').textContent='Getiriliyor…';
   try{
-    const r=await fetch('/api/operators?country='+encodeURIComponent(c));
+    const r=await fetch('/api/operators?country='+encodeURIComponent(c)+($('#tor').checked?'&tor=1':''));
     const d=await r.json(); OPS=d.operators||[];
     const box=$('#ops'); box.innerHTML='';
     OPS.forEach((o,i)=>{

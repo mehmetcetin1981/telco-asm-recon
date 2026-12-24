@@ -71,12 +71,35 @@ def _now() -> str:
 
 
 def connect(db_path: str = DEFAULT_DB) -> sqlite3.Connection:
-    """Bağlantı açar, şemayı (yoksa) oluşturur. `:memory:` test için uygundur."""
-    conn = sqlite3.connect(db_path)
+    """Bağlantı açar, şemayı (yoksa) oluşturur. `:memory:` test için uygundur.
+
+    Eşzamanlılık: panel (ThreadingHTTPServer) aynı anda yazar (tarama) + okur
+    (/api/inventory). WAL çoklu-okuyucu/tek-yazar sağlar; busy_timeout kilit
+    anında hemen hata vermek yerine bekler → `database is locked` önlenir.
+    """
+    conn = sqlite3.connect(db_path, timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    # :memory: WAL'ı desteklemez/anlamsızdır; dosya DB'lerde aç.
+    if db_path != ":memory:":
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:  # pragma: no cover
+            pass
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_SCHEMA)
+    _migrate(conn)
     conn.commit()
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Eski DB'lere eksik sütunları ekler (geriye uyumlu, varsayılanlı)."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(assets)").fetchall()}
+    if "miss_count" not in cols:
+        conn.execute("ALTER TABLE assets ADD COLUMN miss_count INTEGER NOT NULL DEFAULT 0")
+    if "status" not in cols:
+        conn.execute("ALTER TABLE assets ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
 
 
 def _sev(a: dict) -> str:
