@@ -118,12 +118,15 @@ def score_asset(sub: dict, live: dict | None, shodan: dict | None = None) -> dic
         score += W["tls_verify_error"]
         reasons.append(f"TLS doğrulama hatası: {tls['verify_error']}")
 
-    # Açıkta API dokümanı/şeması (OpenAPI/Swagger/OpenID) -> tüm uç haritası ifşa
+    # Açıkta API dokümanı/şeması ya da yönetim ucu -> tüm uç haritası / ciddi ifşa.
+    # "odoo" (yalnız login tespiti) ciddi sayılmaz; o Odoo'yu sensitive_tech'ten puanlar.
+    SERIOUS_DOCS = {"openapi", "swagger-ui", "openid-config", "graphql", "odoo-db-manager"}
     docs = live.get("api_docs") or []
-    if docs:
+    serious = [d for d in docs if d.get("kind") in SERIOUS_DOCS]
+    if serious:
         score += W.get("api_doc_exposed", 25)
-        kinds = ", ".join(sorted({d.get("kind", "") for d in docs}))
-        reasons.append(f"açıkta API dokümanı ({kinds})")
+        kinds = ", ".join(sorted({d.get("kind", "") for d in serious}))
+        reasons.append(f"açıkta API dokümanı/yönetim ucu ({kinds})")
 
     # Açıkta yönetim/altyapı paneli (teknoloji parmak izi)
     sens_tech = [t.get("name") for t in (live.get("tech") or []) if t.get("sensitive")]

@@ -131,6 +131,9 @@ DEFAULTS: dict = {
             ["/swagger-ui.html", "swagger-ui"],
             ["/.well-known/openid-configuration", "openid-config"],
             ["/graphql", "graphql"],
+            # Odoo ERP (açık DB yöneticisi = ciddi; login = Odoo tespiti)
+            ["/web/database/manager", "odoo-db-manager"],
+            ["/web/login", "odoo"],
         ],
     },
     # Risk skorlama

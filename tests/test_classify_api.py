@@ -55,3 +55,10 @@ def test_doc_exposed_openid_and_graphql():
 
 def test_doc_not_exposed_random():
     assert not _doc_exposed("openapi", 200, "text/html", "<html>hoşgeldiniz</html>")
+
+
+def test_doc_exposed_odoo():
+    assert _doc_exposed("odoo-db-manager", 200, "text/html",
+                        "<html>Odoo — Set a master password to manage databases</html>")
+    assert _doc_exposed("odoo", 200, "text/html", '<script>odoo.define("x")</script>')
+    assert not _doc_exposed("odoo", 200, "text/html", "<html>sıradan site</html>")

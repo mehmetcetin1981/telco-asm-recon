@@ -45,6 +45,9 @@ _S = [
     ("VMware", "title", r"VMware (?:ESXi|vSphere)", True),
     ("Tomcat Manager", "title", r"Apache Tomcat/.*Manager|/manager/html", True),
     ("Spring Boot Actuator", "body", r'"_links":\s*{.*"health"', True),
+    ("Odoo", "title", r"\bOdoo\b", True),
+    ("Odoo", "server", r"Odoo", True),
+    ("Odoo", "body", r"odoo\.define|odoo\.session_info|/web/static/|web\.assets|/web/login", True),
     # --- Çatı / sunucu / CMS (bilgi amaçlı) ---
     ("WordPress", "body", r"/wp-content/|/wp-includes/|WordPress", False),
     ("Drupal", "body", r"Drupal\.settings|/sites/default/files", False),

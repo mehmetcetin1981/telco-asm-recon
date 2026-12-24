@@ -86,6 +86,16 @@ def _doc_exposed(kind: str, status, ct: str, body: str) -> bool:
         return ("must provide query" in b
                 or ("__schema" in b and '"data"' in b)
                 or (status in (200, 400) and "graphql" in b and "errors" in b))
+    if kind == "odoo-db-manager":
+        # Açık Odoo veritabanı yöneticisi — ciddi ifşa
+        return status == 200 and ("odoo" in b) and (
+            "master password" in b or "manage databases" in b
+            or "database management" in b or "/web/database/" in b)
+    if kind == "odoo":
+        # Odoo login/uygulama sayfası (Odoo tespiti)
+        return status == 200 and ("odoo.define" in b or "odoo.session_info" in b
+                                  or "/web/static/" in b or "web.assets" in b
+                                  or "<title>odoo" in b)
     return False
 
 
@@ -307,6 +317,10 @@ def probe_host(session: requests.Session, host: str, proxy: str | None = None,
     for r in (https, http):
         r.pop("body_sample", None)
     docs = probe_api_docs(session, host, proxy) if (api_docs and is_live) else []
+    # Aktif Odoo işaretçisi doğruladıysa Odoo'yu hassas teknoloji olarak da ekle
+    if any(d.get("kind") in ("odoo", "odoo-db-manager") for d in docs) \
+            and not any(t["name"] == "Odoo" for t in tech):
+        tech.append({"name": "Odoo", "sensitive": True})
     return {"host": host, "live": is_live, "api": api, "api_docs": docs, "tech": tech,
             "https": https, "http": http, "tls": tls}
 

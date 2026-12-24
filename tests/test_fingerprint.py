@@ -33,6 +33,34 @@ def test_plain_site_no_tech():
         all(not x["sensitive"] for x in detect_tech({"server": "cloudflare"}, title="Welcome"))
 
 
+def test_odoo_detected_sensitive():
+    assert any(x["name"] == "Odoo" and x["sensitive"]
+               for x in detect_tech({}, title="Odoo"))
+    assert any(x["name"] == "Odoo"
+               for x in detect_tech({}, body='<script>odoo.define("web")</script>'))
+
+
+def test_odoo_login_only_scores_via_tech_not_doc():
+    # Sadece Odoo login tespiti: api_doc +25 DEĞİL, sensitive_tech +20 almalı
+    sub = {"host": "erp.ex.com", "in_primary_asn": True, "in_related_asn": False,
+           "resolved_ips": ["1.2.3.4"]}
+    live = {"https": {"status": 200}, "http": {}, "tls": {},
+            "api_docs": [{"kind": "odoo", "path": "/web/login"}],
+            "tech": [{"name": "Odoo", "sensitive": True}]}
+    r = score_asset(sub, live)
+    assert r["score"] == 35  # 200(15) + sensitive_tech(20); doc +25 YOK
+    assert not any("doküman" in x for x in r["reasons"])
+
+
+def test_odoo_db_manager_is_serious_doc():
+    sub = {"host": "erp.ex.com", "in_primary_asn": True, "in_related_asn": False,
+           "resolved_ips": ["1.2.3.4"]}
+    live = {"https": {"status": 200}, "http": {}, "tls": {},
+            "api_docs": [{"kind": "odoo-db-manager", "path": "/web/database/manager"}]}
+    r = score_asset(sub, live)
+    assert any("yönetim ucu" in x or "doküman" in x for x in r["reasons"])  # ciddi doc
+
+
 def test_sensitive_tech_raises_score():
     sub = {"host": "glpi.ex.com", "in_primary_asn": True, "in_related_asn": False,
            "resolved_ips": ["1.2.3.4"]}
