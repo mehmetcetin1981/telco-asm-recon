@@ -244,6 +244,25 @@ python monitor.py --country TR --operator turkcell --interval 86400 --tor --aler
 Envanter hedef (`--label`, varsayılan ülke) bazında ayrı tutulur; DB yolu
 `--db` ya da `config.yaml → monitor.db`. (DB gerçek bulgu içerir → `.gitignore`'da.)
 
+**Churn önleme (grace period):** pasif kaynaklar (crt.sh timeout, anubis 403)
+ara sıra host düşürür. Bir host hemen "kayboldu" sayılmaz; ardışık
+`--grace-misses` tur (varsayılan 2) görülmezse öyle işaretlenir — arada `stale`
+kalır. Böylece **sahte "yeni/kaybolan varlık" alarmları** oluşmaz.
+
+| Bayrak | Açıklama |
+|--------|----------|
+| `--country` | Ülke adı veya ISO-2 (zorunlu) |
+| `--operator <kelime>` | Operatör adı filtresi (ad içinde geçen kelime) |
+| `--label` | Envanter etiketi (varsayılan: ülke) |
+| `--db` | SQLite envanter dosyası (`config.yaml → monitor.db`) |
+| `--interval <sn>` / `--once` | Döngü aralığı / tek tur (zamanlayıcı için) |
+| `--grace-misses <n>` | Churn eşiği (varsayılan 2) |
+| `--retention-days <n>` | Değişiklik günlüğü budama (0 = sınırsız) |
+| `--tor` / `--proxy` | Anonimlik (fail-closed doğrulama) |
+| `--api-docs` / `--wellknown` / `--no-shodan` | Opsiyonel adımlar |
+| `--alert-slack` / `--alert-webhook` | Değişiklik bildirimi hedefi |
+| `--write` | Her turda JSON/CSV/HTML çıktı da yaz |
+
 ## Anonimlik (Tor / proxy)
 
 Kaynak IP'yi gizlemek için **tüm trafiği Tor'dan** (ya da kendi proxy'nizden)

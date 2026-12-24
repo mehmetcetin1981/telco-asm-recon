@@ -75,9 +75,15 @@ def run_cycle(args, logger) -> bool:
                                        params={"max_subs": args.max_subs,
                                                "api_docs": args.api_docs,
                                                "wellknown": args.wellknown,
-                                               "tor": bool(proxy)})
+                                               "tor": bool(proxy)},
+                                       grace_misses=args.grace_misses)
         d = result["diff"]
         st = inventory.stats(conn, label)
+        if args.retention_days:
+            pruned = inventory.prune_events(conn, args.retention_days)
+            if pruned:
+                logger.info("Retention: %d eski değişiklik olayı budandı (> %d gün).",
+                            pruned, args.retention_days)
     finally:
         conn.close()
 
@@ -126,6 +132,10 @@ def main():
     p.add_argument("--no-shodan", action="store_true", help="Shodan InternetDB zenginleştirmesini kapat")
     p.add_argument("--api-docs", action="store_true", help="(AKTİF) API dokümanı ifşa kontrolü")
     p.add_argument("--wellknown", action="store_true", help="(AKTİF) well-known dosya keşfi")
+    p.add_argument("--grace-misses", type=int, default=mon.get("churn_grace_misses", 2),
+                   help="Churn önleme: host kaç ardışık tur görülmezse 'kayboldu' sayılsın (varsayılan 2)")
+    p.add_argument("--retention-days", type=int, default=mon.get("retention_days", 0),
+                   help="Değişiklik günlüğünü bu günden eski kayıtlardan buda (0 = sınırsız)")
     p.add_argument("--write", action="store_true", help="Her turda JSON/CSV/HTML çıktı da yaz")
     p.add_argument("--alert-slack", default=None, help="Slack incoming webhook URL")
     p.add_argument("--alert-webhook", default=None, help="Genel JSON webhook URL")
