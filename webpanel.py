@@ -24,10 +24,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import inventory
 from auto_probe import ReconEngine
 from recon import _write_csv, _write_dashboard, _write_json, build_slim_assets, scan_assets
 from recon_common import GENERIC_UA, make_session, resolve_proxy, verify_anonymity
+from recon_config import CONFIG
 
+DB_PATH = CONFIG.get("monitor", {}).get("db", inventory.DEFAULT_DB)
 JOBS: dict[str, dict] = {}
 _SCAN_LOCK = threading.Lock()
 _CURRENT: dict[str, list | None] = {"log": None}
@@ -100,6 +103,7 @@ def _run_job(job_id: str, params: dict):
                 "low": sum(1 for a in assets if a["risk"]["severity"] == "DÜŞÜK"),
             }
             files = {}
+            diff_counts = None
             if not cancel.is_set():  # iptal edilen taramanın kısmi çıktısını dosyaya yazma
                 base = f"recon_{label.lower().replace(' ', '_')}"
                 files = {
@@ -107,7 +111,21 @@ def _run_job(job_id: str, params: dict):
                     "csv": Path(_write_csv(scored, base + ".csv")).name,
                     "html": Path(_write_dashboard(label, report, scored, base + ".html")).name,
                 }
-            job["result"] = {"assets": assets, "counts": counts, "files": files}
+                # Kalıcı envantere işle + bir önceki tarama ile farkı çıkar.
+                try:
+                    conn = inventory.connect(DB_PATH)
+                    res = inventory.record_scan(conn, label, assets,
+                                                params={"max_subs": max_subs, "api_docs": api_docs,
+                                                        "wellknown": wellknown, "tor": bool(proxy)})
+                    conn.close()
+                    diff_counts = res["diff"]["counts"]
+                    c = diff_counts
+                    log.info("[envanter] #%d: +%d yeni · %d önem-artışı · %d yeni-canlı · %d yeni-TLS",
+                             res["scan_id"], c["added"], c["escalated"], c["newly_live"], c["new_tls_err"])
+                except Exception as exc:
+                    log.warning("[envanter] kaydedilemedi: %s", exc)
+            job["result"] = {"assets": assets, "counts": counts, "files": files,
+                             "diff": diff_counts}
             job["status"] = "cancelled" if cancel.is_set() else "done"
         except Exception as exc:  # pragma: no cover
             job["status"] = "error"
@@ -153,6 +171,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "iş bulunamadı"}, 404)
             return self._json({"status": job["status"], "log": job["log"],
                                "result": job.get("result"), "error": job.get("error")})
+        if u.path == "/api/inventory":
+            qs = parse_qs(u.query)
+            label = (qs.get("label", [""])[0]).strip() or None
+            try:
+                conn = inventory.connect(DB_PATH)
+                labels = [r["label"] for r in conn.execute(
+                    "SELECT DISTINCT label FROM scans ORDER BY label").fetchall()]
+                data = {
+                    "labels": labels,
+                    "stats": inventory.stats(conn, label),
+                    "assets": inventory.list_assets(conn, label, present_only=False, limit=2000),
+                    "events": inventory.recent_events(conn, label, limit=150),
+                    "scans": inventory.list_scans(conn, label, limit=30),
+                }
+                conn.close()
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 500)
+            return self._json(data)
         if u.path == "/api/files":
             # Diskteki tüm geçmiş tarama çıktıları (recon_*.{json,csv,html})
             cwd = Path.cwd()
@@ -361,6 +397,20 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
  .ab-web{color:var(--mut);background:rgba(255,255,255,.05)} .ab-doc{color:var(--indigo3);background:rgba(61,99,179,.18)}
  .ab-tech{color:#d8b4fe;background:rgba(192,132,252,.15)}
  .ab-wk{color:#7dd3fc;background:rgba(56,189,248,.14)}
+ /* Envanter olay rozetleri */
+ .evlist{display:flex;flex-direction:column;gap:7px;max-height:320px;overflow:auto}
+ .ev{display:flex;align-items:center;gap:10px;font-size:13px;padding:7px 11px;border-radius:8px;
+   background:rgba(255,255,255,.02);border:1px solid var(--line)}
+ .ev .host{font-weight:600;color:var(--fg2)} .ev .when{margin-left:auto;color:var(--mut);font-size:12px}
+ .evt{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
+ .evt-new{color:var(--ok);background:rgba(52,211,153,.13)}
+ .evt-escalated{color:#fca5a5;background:rgba(239,68,68,.12)}
+ .evt-newly_live{color:var(--indigo3);background:rgba(61,99,179,.15)}
+ .evt-new_tls_err{color:#fde047;background:rgba(250,204,21,.12)}
+ .evt-removed{color:var(--mut);background:rgba(255,255,255,.05)}
+ .gone{opacity:.5}
+ .diffbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;font-size:12.5px;color:var(--mut)}
+ .diffbar .chip{padding:3px 10px;border-radius:999px;background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px var(--line)}
  .st{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#aeb6c7;white-space:nowrap}
  .reasons{color:#aeb6c7;font-size:12px}
  .empty{padding:40px;text-align:center;color:var(--mut)}
@@ -376,6 +426,7 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
   <div class="tabs">
     <button class="tab active" data-tab="kesif" onclick="setTab('kesif')">Keşif</button>
     <button class="tab" data-tab="sonuc" onclick="setTab('sonuc')">Sonuçlar <span class="badge" id="tabCount" style="display:none">0</span></button>
+    <button class="tab" data-tab="envanter" onclick="setTab('envanter')">Envanter <span class="badge" id="invCount" style="display:none">0</span></button>
     <button class="tab" data-tab="gecmis" onclick="setTab('gecmis')">Geçmiş <span class="badge" id="histCount" style="display:none">0</span></button>
   </div>
   <span class="status"><span class="d"></span> 127.0.0.1 · yalnız yerel</span>
@@ -445,6 +496,32 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
   </div>
  </section>
 
+ <section id="tab-envanter" style="display:none">
+  <div class="card">
+   <div class="chead"><span class="ix">▦</span><h2>Varlık envanteri</h2>
+     <span class="sub">Taramalar arası kalıcı kayıt — ilk/son görülme, önem geçmişi, değişiklikler.</span></div>
+   <div class="kpis" id="invKpis"></div>
+   <div class="toolbar">
+    <select id="invLabel"><option value="">Hedef: hepsi</option></select>
+    <input id="invQ" type="search" placeholder="Ara: host…" style="min-width:200px">
+    <select id="invSev"><option value="">Öncelik: hepsi</option><option>YÜKSEK</option><option>ORTA</option><option>DÜŞÜK</option><option>BİLGİ</option></select>
+    <label class="check"><input type="checkbox" id="invPresent" checked> Yalnız mevcut</label>
+    <button class="sec sm" id="invRefresh">↻ Yenile</button>
+    <span class="cnt" id="invCnt"></span>
+   </div>
+   <div class="tablewrap" style="max-height:420px"><table id="invTbl">
+    <thead><tr><th style="width:52px">Skor</th><th style="width:78px">Öncelik</th><th>Host</th>
+      <th style="width:90px">Hedef</th><th style="width:70px">Durum</th>
+      <th style="width:150px">İlk görülme</th><th style="width:150px">Son görülme</th></tr></thead>
+    <tbody></tbody></table></div>
+  </div>
+  <div class="card">
+   <div class="chead"><span class="ix">Δ</span><h2>Son değişiklikler</h2>
+     <span class="sub">Yeni varlık · önem artışı · yeni canlı · yeni TLS hatası · kaybolan.</span></div>
+   <div id="invEvents"></div>
+  </div>
+ </section>
+
  <section id="tab-gecmis" style="display:none">
   <div class="card">
    <div class="chead"><span class="ix">⏱</span><h2>Geçmiş taramalar</h2>
@@ -473,8 +550,10 @@ function setTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
   $('#tab-kesif').style.display = name==='kesif'?'':'none';
   $('#tab-sonuc').style.display = name==='sonuc'?'':'none';
+  $('#tab-envanter').style.display = name==='envanter'?'':'none';
   $('#tab-gecmis').style.display = name==='gecmis'?'':'none';
   if(name==='gecmis') loadHistory();
+  if(name==='envanter') loadInventory();
 }
 
 function upActive(){ $('#warnActive').style.display=($('#apiDocs').checked||$('#wellknown').checked)?'flex':'none'; }
@@ -569,6 +648,7 @@ function apiBadge(L){
 }
 
 function render(res){
+  const old=$('#diffbar'); if(old) old.remove();
   const c=res.counts||{}; ASSETS=res.assets||[];
   const apiCount=ASSETS.filter(a=>((a.live||{}).api||{}).verdict==='API').length;
   $('#kpis').innerHTML=`
@@ -578,6 +658,17 @@ function render(res){
     <div class="kpi api"><div class="n">${apiCount}</div><div class="l">API tespit</div></div>
     <div class="kpi tot"><div class="n">${c.total||0}</div><div class="l">Toplam varlık</div></div>`;
 
+  const df=res.diff;
+  if(df){
+    const bits=[`<span class="chip">+${df.added||0} yeni</span>`,
+      `<span class="chip">↑${df.escalated||0} önem-artışı</span>`,
+      `<span class="chip">${df.newly_live||0} yeni-canlı</span>`,
+      `<span class="chip">⚠${df.new_tls_err||0} yeni-TLS</span>`,
+      `<span class="chip">−${df.removed||0} kaybolan</span>`];
+    $('#kpis').insertAdjacentHTML('afterend',
+      `<div class="diffbar" id="diffbar"><b style="color:var(--fg2)">Önceki taramaya göre:</b> ${bits.join(' ')}
+       <a href="#" onclick="setTab('envanter');return false" style="margin-left:auto">Envanterde gör →</a></div>`);
+  }
   const names=Object.values(res.files||{});
   if(names.length){
     $('#files').innerHTML='<span>İndir: '+Object.entries(res.files).map(([k,v])=>
@@ -634,6 +725,65 @@ function applyFilters(){
 }
 ['#q','#fsev','#fcls','#fapi','#flive'].forEach(s=>{
   const el=$(s); el&&el.addEventListener('input',applyFilters);
+});
+
+// --- Envanter ---------------------------------------------------------------
+let INV={assets:[],events:[],labels:[],stats:{},scans:[]};
+const EVLBL={new:'YENİ',escalated:'ÖNEM↑',newly_live:'YENİ-CANLI',new_tls_err:'TLS-HATASI',removed:'KAYBOLDU'};
+async function loadInventory(){
+  const label=$('#invLabel').value;
+  try{
+    const r=await fetch('/api/inventory'+(label?('?label='+encodeURIComponent(label)):''));
+    INV=await r.json(); if(INV.error){throw new Error(INV.error);}
+  }catch(e){ $('#invEvents').innerHTML='<span class="mut">Envanter okunamadı: '+esc(''+e)+'</span>'; return; }
+  // hedef seçeneklerini doldur (ilk yüklemede)
+  const sel=$('#invLabel');
+  if(sel.options.length<=1 && (INV.labels||[]).length){
+    (INV.labels||[]).forEach(l=>{const o=document.createElement('option');o.value=o.textContent=l;sel.appendChild(o);});
+  }
+  const s=INV.stats||{};
+  $('#invKpis').innerHTML=`
+    <div class="kpi tot"><div class="n">${s.present||0}</div><div class="l">Mevcut varlık</div></div>
+    <div class="kpi api"><div class="n">${s.live||0}</div><div class="l">Canlı</div></div>
+    <div class="kpi high"><div class="n">${s.high||0}</div><div class="l">YÜKSEK</div></div>
+    <div class="kpi med"><div class="n">${s.med||0}</div><div class="l">ORTA</div></div>
+    <div class="kpi low"><div class="n">${s.scans||0}</div><div class="l">Tarama turu</div></div>`;
+  renderInvAssets(); renderInvEvents();
+  const b=$('#invCount'); b.textContent=s.present||0; b.style.display=(s.present)?'inline-block':'none';
+}
+function renderInvAssets(){
+  const q=$('#invQ').value.trim().toLowerCase(), sv=$('#invSev').value, pres=$('#invPresent').checked;
+  const rows=(INV.assets||[]).filter(a=>
+    (!q||(a.host||'').toLowerCase().indexOf(q)>=0)&&(!sv||a.severity===sv)&&(!pres||a.present));
+  const tb=$('#invTbl tbody'); tb.innerHTML='';
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="7"><div class="empty">Kayıt yok. Bir tarama çalıştırın.</div></td></tr>'; }
+  rows.forEach(a=>{
+    const css={'YÜKSEK':'sv-high','ORTA':'sv-med','DÜŞÜK':'sv-low'}[a.severity]||'sv-info';
+    const tr=document.createElement('tr'); if(!a.present) tr.className='gone';
+    tr.innerHTML=`<td class="score">${a.score||0}</td>
+     <td><span class="sev ${css}">${esc(a.severity||'-')}</span></td>
+     <td class="host"><a href="https://${esc(a.host)}" target="_blank" rel="noopener noreferrer">${esc(a.host)}</a></td>
+     <td class="st">${esc(a.label||'-')}</td>
+     <td class="st">${a.live?'canlı':(a.present?'—':'<span class="mut">yok</span>')}</td>
+     <td class="st">${esc((a.first_seen||'').replace('T',' ').slice(0,16))}</td>
+     <td class="st">${esc((a.last_seen||'').replace('T',' ').slice(0,16))}</td>`;
+    tb.appendChild(tr);
+  });
+  $('#invCnt').textContent=rows.length+' / '+(INV.assets||[]).length+' varlık';
+}
+function renderInvEvents(){
+  const evs=INV.events||[];
+  if(!evs.length){ $('#invEvents').innerHTML='<span class="mut">Henüz değişiklik kaydı yok.</span>'; return; }
+  $('#invEvents').innerHTML='<div class="evlist">'+evs.map(e=>
+    `<div class="ev"><span class="evt evt-${esc(e.type)}">${esc(EVLBL[e.type]||e.type)}</span>
+      <span class="host">${esc(e.host)}</span>
+      <span class="mut">${esc(e.detail||'')}</span>
+      <span class="when">${esc((e.ts||'').replace('T',' ').slice(0,16))} · ${esc(e.label||'')}</span></div>`).join('')+'</div>';
+}
+$('#invRefresh').onclick=loadInventory;
+$('#invLabel').addEventListener('change',loadInventory);
+['#invQ','#invSev','#invPresent'].forEach(s=>{
+  const el=$(s); el&&el.addEventListener('input',renderInvAssets);
 });
 
 // --- Geçmiş taramalar -------------------------------------------------------
