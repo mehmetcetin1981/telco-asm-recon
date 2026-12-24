@@ -66,6 +66,25 @@ DEFAULTS: dict = {
         # Wayback CDX'ten çekilecek azami kayıt (host başına)
         "cdx_limit": 20000,
     },
+    # --- API dokümanı ifşa kontrolü (AKTİF, varsayılan KAPALI) --------------
+    # check_http_live --api-docs ile açılır. Her canlı host'ta SADECE bu bilinen
+    # yollara tek GET atılır; yol kaba kuvveti / auth denemesi / fuzzing YOKTUR.
+    # Yalnız YETKİLİ kapsamda kullanın (hedefe doğrudan istek gider).
+    "api_docs": {
+        "paths": [
+            ["/swagger.json", "openapi"],
+            ["/openapi.json", "openapi"],
+            ["/openapi.yaml", "openapi"],
+            ["/v2/api-docs", "openapi"],
+            ["/v3/api-docs", "openapi"],
+            ["/api-docs", "openapi"],
+            ["/swagger/v1/swagger.json", "openapi"],
+            ["/swagger-ui/index.html", "swagger-ui"],
+            ["/swagger-ui.html", "swagger-ui"],
+            ["/.well-known/openid-configuration", "openid-config"],
+            ["/graphql", "graphql"],
+        ],
+    },
     # Risk skorlama
     "score": {
         "nonprod": ["dev", "test", "sandbox", "stage", "staging", "preprod", "uat", "qa", "demo"],
@@ -79,6 +98,7 @@ DEFAULTS: dict = {
             "cleartext_http": 15,
             "tls_verify_error": 15,
             "shadow_it": 5,
+            "api_doc_exposed": 25,   # açıkta OpenAPI/Swagger/OpenID dokümanı (tüm uç haritası)
         },
         # (eşik, etiket, css) — büyükten küçüğe
         "bands": [[70, "YÜKSEK", "high"], [40, "ORTA", "med"], [15, "DÜŞÜK", "low"], [0, "BİLGİ", "info"]],

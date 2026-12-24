@@ -120,25 +120,32 @@ async def _probe_scheme(client: httpx.AsyncClient, scheme: str, host: str) -> di
         return {"status": "ERR", "error": str(exc)[:100]}
 
 
-async def aprobe_host(client, host: str, sem: asyncio.Semaphore, proxy: str | None = None) -> dict:
+async def aprobe_host(client, host: str, sem: asyncio.Semaphore, proxy: str | None = None,
+                      doc_session=None) -> dict:
     async with sem:
         https = await _probe_scheme(client, "https", host)
         http = await _probe_scheme(client, "http", host)
     tls = None
+    live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
     if isinstance(https.get("status"), int):
         # TLS özeti senkron grab_tls; event loop'u bloklamadan thread'de çalıştır
         # (proxy verilirse ham TLS soketi de SOCKS/Tor üzerinden gider)
         from check_http_live import grab_tls
         tls = await asyncio.to_thread(grab_tls, host, 443, 5, proxy)
-    live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
-    return {"host": host, "live": live, "https": https, "http": http, "tls": tls}
+    docs = []
+    if doc_session is not None and live:
+        # API dokümanı ifşa kontrolü (opt-in, aktif) — proxied sync session ile
+        from check_http_live import probe_api_docs
+        docs = await asyncio.to_thread(probe_api_docs, doc_session, host, proxy)
+    return {"host": host, "live": live, "api_docs": docs,
+            "https": https, "http": http, "tls": tls}
 
 
 # --------------------------------------------------------------------------- #
 # Pipeline
 # --------------------------------------------------------------------------- #
 async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
-               operators=None, proxy=None, user_agent=None):
+               operators=None, proxy=None, user_agent=None, api_docs=False):
     log = setup_logging(verbose)
     engine = ReconEngine(verbose=verbose, proxy=proxy, user_agent=user_agent)  # keşif (senkron, proxied)
     if operators is None:
@@ -231,10 +238,12 @@ async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
         http_sem = asyncio.Semaphore(http_conc)
         limits = httpx.Limits(max_connections=http_conc, max_keepalive_connections=http_conc)
         timeout = httpx.Timeout(6.0, connect=6.0)
+        doc_session = engine.session if api_docs else None
         async with httpx.AsyncClient(verify=False, follow_redirects=True, http2=False,
                                      limits=limits, timeout=timeout, proxy=proxy,
                                      headers={"User-Agent": user_agent or GENERIC_UA}) as client:
-            probes = await asyncio.gather(*(aprobe_host(client, h, http_sem, proxy) for h in hosts))
+            probes = await asyncio.gather(
+                *(aprobe_host(client, h, http_sem, proxy, doc_session) for h in hosts))
         live_by_host = {p["host"]: p for p in probes}
 
     scored = []
@@ -266,6 +275,9 @@ def main():
     p.add_argument("-i", "--interactive", action="store_true",
                    help="İnteraktif: ülke seç -> operatör listesinden seç -> tara")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--api-docs", action="store_true",
+                   help="AKTİF: canlı host'larda bilinen API dokümanı yollarını yokla "
+                        "(hedefe doğrudan istek gider — YALNIZ yetkili kapsamda).")
     add_network_args(p)
     args = p.parse_args()
 
@@ -273,6 +285,9 @@ def main():
     proxy, ua, ok = resolve_network(args, log)
     if not ok:
         return
+    if args.api_docs:
+        log.warning("AKTİF MOD: API dokümanı ifşa kontrolü açık — canlı host'lara doğrudan "
+                    "GET atılacak. Yalnız YETKİLİ kapsamda kullanın.")
 
     if args.interactive or not args.query:
         label, ops = select_operators_interactive(args.verbose, proxy=proxy, user_agent=ua)
@@ -281,11 +296,11 @@ def main():
             return
         asyncio.run(_run(label, args.max_ops, args.max_subs, args.dns_conc,
                          args.http_conc, not args.no_probe, args.verbose, operators=ops,
-                         proxy=proxy, user_agent=ua))
+                         proxy=proxy, user_agent=ua, api_docs=args.api_docs))
     else:
         asyncio.run(_run(args.query, args.max_ops, args.max_subs, args.dns_conc,
                          args.http_conc, not args.no_probe, args.verbose,
-                         proxy=proxy, user_agent=ua))
+                         proxy=proxy, user_agent=ua, api_docs=args.api_docs))
 
 
 if __name__ == "__main__":

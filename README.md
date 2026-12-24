@@ -134,6 +134,23 @@ python api_discovery.py --from-json auto_probe_v3_<sorgu>.json   # keşiften kö
 > host'ları `check_http_live.py`'ye verebilirsiniz. Hiçbir endpoint çağrılmaz,
 > kimlik doğrulaması denenmez, yol kaba kuvveti yapılmaz.
 
+**3. API dokümanı ifşa kontrolü** (`--api-docs`, AKTİF, varsayılan **kapalı**) —
+tek aktif adımdır: her **canlı** host'ta yalnız bilinen birkaç dokümantasyon
+yoluna **tek GET** atar (`/swagger.json`, `/openapi.json`, `/v2|v3/api-docs`,
+`/swagger-ui/`, `/.well-known/openid-configuration`, `/graphql`...). **Yol kaba
+kuvveti, kimlik doğrulama denemesi ve parametre fuzzing YOKTUR.** Yalnız gerçekten
+şema/doküman dönen yollar (katı eşleşme) raporlanır; açıkta bir OpenAPI/Swagger
+tüm endpoint haritasını ifşa ettiği için risk skorunu da yükseltir.
+
+```bash
+python check_http_live.py <girdi>.json --api-docs
+python recon.py "<sorgu>" --api-docs --tor      # --tor ile birlikte: bu istekler de Tor'dan
+```
+
+> ⚠ Bu adım hedefe **doğrudan istek gönderir**. Yalnız **sahibi olduğunuz ya da
+> yazılı pentest kapsamındaki** varlıklarda kullanın. Varsayılan kapalıdır ve
+> açıkça `--api-docs` vermeden çalışmaz.
+
 ### Sürekli izleme (diff)
 
 Aynı hedefi düzenli aralıklarla tara (ör. haftalık, cron/Zamanlayıcı ile), sonra

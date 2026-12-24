@@ -70,7 +70,8 @@ def select_operators_interactive(verbose: bool = False,
 def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                 probe_workers: int, do_probe: bool, verbose: bool,
                 operators: list[dict] | None = None, cancel_event=None,
-                proxy: str | None = None, user_agent: str | None = None) -> tuple[list[dict], list[dict]]:
+                proxy: str | None = None, user_agent: str | None = None,
+                api_docs: bool = False) -> tuple[list[dict], list[dict]]:
     """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
     Web panel ve CLI pipeline'ı bu çekirdeği paylaşır.
     cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur.
@@ -103,7 +104,7 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
         requests.packages.urllib3.disable_warnings()
         session = make_session(retries=2, backoff=0.5, pool_size=probe_workers * 2,
                                user_agent=user_agent, proxy=proxy)
-        for res in run_concurrent(lambda h: probe_host(session, h, proxy), hosts,
+        for res in run_concurrent(lambda h: probe_host(session, h, proxy, api_docs), hosts,
                                   max_workers=probe_workers, desc="probe", logger=log,
                                   cancel_event=cancel_event):
             live_by_host[res["host"]] = res
@@ -135,10 +136,11 @@ def build_slim_assets(report: list[dict], scored: list[dict]) -> list[dict]:
 def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  probe_workers: int, do_probe: bool, verbose: bool,
                  operators: list[dict] | None = None,
-                 proxy: str | None = None, user_agent: str | None = None) -> dict[str, str]:
+                 proxy: str | None = None, user_agent: str | None = None,
+                 api_docs: bool = False) -> dict[str, str]:
     report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
                                  probe_workers, do_probe, verbose, operators,
-                                 proxy=proxy, user_agent=user_agent)
+                                 proxy=proxy, user_agent=user_agent, api_docs=api_docs)
     base = f"recon_{query.strip().lower().replace(' ', '_')}"
     paths = {
         "json": _write_json(query, report, scored, base + ".json"),
@@ -305,6 +307,9 @@ def main():
     p.add_argument("-i", "--interactive", action="store_true",
                    help="İnteraktif: ülke seç -> operatör listesinden seç -> tara")
     p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("--api-docs", action="store_true",
+                   help="AKTİF: canlı host'larda bilinen API dokümanı yollarını yokla "
+                        "(hedefe doğrudan istek gider — YALNIZ yetkili kapsamda).")
     add_network_args(p)
     args = p.parse_args()
 
@@ -312,6 +317,9 @@ def main():
     proxy, ua, ok = resolve_network(args, log)
     if not ok:
         return
+    if args.api_docs:
+        log.warning("AKTİF MOD: API dokümanı ifşa kontrolü açık — canlı host'lara doğrudan "
+                    "GET atılacak. Yalnız YETKİLİ kapsamda kullanın.")
 
     if args.interactive or not args.query:
         label, ops = select_operators_interactive(args.verbose, proxy=proxy, user_agent=ua)
@@ -320,11 +328,11 @@ def main():
             return
         run_pipeline(label, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose, operators=ops,
-                     proxy=proxy, user_agent=ua)
+                     proxy=proxy, user_agent=ua, api_docs=args.api_docs)
     else:
         run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose,
-                     proxy=proxy, user_agent=ua)
+                     proxy=proxy, user_agent=ua, api_docs=args.api_docs)
 
 
 if __name__ == "__main__":

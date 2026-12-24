@@ -62,6 +62,64 @@ _SIGNAL_HEADERS = (
     "server", "via",
 )
 
+# --- API dokümanı ifşa kontrolü (AKTİF, opt-in) --------------------------- #
+# Yalnız config'teki bilinen yollara tek GET atılır; kaba kuvvet/auth/fuzzing YOK.
+API_DOC_PATHS: list[tuple[str, str]] = [tuple(p) for p in CONFIG.get("api_docs", {}).get("paths", [])]
+
+
+def _doc_exposed(kind: str, status, ct: str, body: str) -> bool:
+    """Dönen içerik gerçekten bir API dokümanı/şeması mı? (katı eşleşme)"""
+    b = body.lower()
+    ct = (ct or "").lower()
+    if kind == "openapi":
+        return status == 200 and (
+            '"openapi"' in b or '"swagger"' in b
+            or ('"paths"' in b and ("json" in ct or b.lstrip().startswith("{")))
+            or b.lstrip().startswith("openapi:") or b.lstrip().startswith("swagger:"))
+    if kind == "swagger-ui":
+        return status == 200 and ("swagger-ui" in b or "swagger ui" in b or "redoc" in b)
+    if kind == "openid-config":
+        return status == 200 and '"issuer"' in b and "authorization_endpoint" in b
+    if kind == "graphql":
+        # 200 + introspection, ya da "must provide query" tipik GraphQL yanıtı
+        return ("must provide query" in b
+                or ("__schema" in b and '"data"' in b)
+                or (status in (200, 400) and "graphql" in b and "errors" in b))
+    return False
+
+
+def probe_api_docs(session: requests.Session, host: str, proxy: str | None = None,
+                   paths: list[tuple[str, str]] | None = None, timeout: int = TIMEOUT) -> list[dict]:
+    """
+    Bilinen API dokümanı yollarını yoklar (opt-in). Her yol için TEK GET;
+    kaba kuvvet / kimlik doğrulama denemesi / parametre fuzzing YOKTUR.
+    Yalnız gerçekten doküman/şema dönen yolları (katı eşleşme) döndürür.
+    Proxy verilirse istekler proxy'den (Tor) geçer.
+    """
+    paths = paths or API_DOC_PATHS
+    findings: list[dict] = []
+    for scheme in ("https", "http"):
+        base = f"{scheme}://{host}"
+        reachable = False
+        for path, kind in paths:
+            url = base + path
+            try:
+                r = session.get(url, timeout=timeout, allow_redirects=True,
+                                verify=False, stream=True)
+                chunk = next(r.iter_content(8192), b"")
+                r.close()
+                reachable = True
+                body = chunk.decode("utf-8", "ignore")
+                ct = r.headers.get("Content-Type", "")
+                if _doc_exposed(kind, r.status_code, ct, body):
+                    findings.append({"url": r.url, "path": path, "kind": kind,
+                                     "status": r.status_code, "content_type": ct})
+            except Exception:
+                continue
+        if reachable:
+            break  # https yanıt verdiyse aynı yolları http'de tekrar deneme
+    return findings
+
 
 def _parse_cert(cert: dict, tls_ver: str) -> dict:
     subj = {k: v for t in cert.get("subject", ()) for k, v in t}
@@ -229,7 +287,8 @@ def classify_api(host: str, scheme_results: dict) -> dict:
             "gateway": gateway, "signals": reasons}
 
 
-def probe_host(session: requests.Session, host: str, proxy: str | None = None) -> dict:
+def probe_host(session: requests.Session, host: str, proxy: str | None = None,
+               api_docs: bool = False) -> dict:
     https = probe_scheme(session, "https", host)
     http = probe_scheme(session, "http", host)
     tls = grab_tls(host, proxy=proxy) if isinstance(https.get("status"), int) else None
@@ -239,7 +298,8 @@ def probe_host(session: requests.Session, host: str, proxy: str | None = None) -
     # Gövde örneği yalnız sınıflandırma içindi; çıktıya yazma (boyut/gizlilik)
     for r in (https, http):
         r.pop("body_sample", None)
-    return {"host": host, "live": is_live, "api": api,
+    docs = probe_api_docs(session, host, proxy) if (api_docs and is_live) else []
+    return {"host": host, "live": is_live, "api": api, "api_docs": docs,
             "https": https, "http": http, "tls": tls}
 
 
@@ -260,6 +320,9 @@ def main():
     parser.add_argument("json_path", help="auto_probe çıktısı JSON dosyası (örn. auto_probe_v3_<sorgu>.json)")
     parser.add_argument("--workers", type=int, default=30, help="Eşzamanlı probe işçi sayısı")
     parser.add_argument("--out", default=None, help="Sonuç JSON yolu (varsayılan: <girdi>_live.json)")
+    parser.add_argument("--api-docs", action="store_true",
+                        help="AKTİF: bilinen API dokümanı yollarını (swagger/openapi/openid/graphql) "
+                             "yokla. Hedefe doğrudan istek gider — YALNIZ yetkili kapsamda.")
     parser.add_argument("-v", "--verbose", action="store_true")
     add_network_args(parser)
     args = parser.parse_args()
@@ -269,18 +332,22 @@ def main():
     proxy, ua, ok = resolve_network(args, log)
     if not ok:
         return
+    if args.api_docs:
+        log.warning("AKTİF MOD: API dokümanı ifşa kontrolü açık — her canlı host'a bilinen "
+                    "doküman yollarına doğrudan GET atılacak. Yalnız YETKİLİ kapsamda kullanın.")
     session = make_session(retries=2, backoff=0.5, pool_size=args.workers * 2,
                            user_agent=ua, proxy=proxy)
 
     hosts = load_hosts(args.json_path)
     log.info("%d API adayı HTTP/HTTPS yönünden eşzamanlı yoklanıyor (%d işçi)...", len(hosts), args.workers)
 
-    results = list(run_concurrent(lambda h: probe_host(session, h, proxy), hosts,
+    results = list(run_concurrent(lambda h: probe_host(session, h, proxy, args.api_docs), hosts,
                                   max_workers=args.workers, desc="probe", logger=log))
     results.sort(key=lambda r: (not r["live"], r["host"]))
 
     live_count = 0
     live_api = 0
+    doc_hosts = 0
     for r in results:
         hs, ht = r["https"].get("status"), r["http"].get("status")
         if r["live"]:
@@ -292,9 +359,15 @@ def main():
                 live_api += 1
                 gw = f"/{api['gateway']}" if api.get("gateway") else ""
                 api_tag = f" | [API:{api['confidence']}{gw}]"
+            doc_tag = ""
+            if r.get("api_docs"):
+                doc_hosts += 1
+                doc_tag = " | [DOC:" + ",".join(sorted({d["kind"] for d in r["api_docs"]})) + "]"
             extra = f" | TLS: {tls.get('subject_cn','')} ({tls.get('issuer','')})" if tls else ""
             title = f' | "{r["https"].get("title") or r["http"].get("title")}"' if (r["https"].get("title") or r["http"].get("title")) else ""
-            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s%s", r["host"], str(hs), str(ht), api_tag, extra, title)
+            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s%s%s", r["host"], str(hs), str(ht), api_tag, doc_tag, extra, title)
+            for d in r.get("api_docs", []):
+                log.warning("   [DOC] %s -> %s (%s, %s)", r["host"], d["path"], d["kind"], d["status"])
         else:
             log.info("[KAPALI] %-36s | HTTPS:%-10s HTTP:%-10s", r["host"], str(hs), str(ht))
 
@@ -302,21 +375,24 @@ def main():
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump({"generated": datetime.now(timezone.utc).isoformat(),
                    "total": len(hosts), "live": live_count, "live_api": live_api,
-                   "results": results},
+                   "doc_exposed_hosts": doc_hosts, "results": results},
                   f, ensure_ascii=False, indent=2)
 
     out_csv = out_json.rsplit(".", 1)[0] + ".csv"
     with open(out_csv, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["host", "live", "api_verdict", "api_confidence", "api_gateway", "api_signals",
+                    "api_docs",
                     "https_status", "http_status", "server", "content_type", "title",
                     "final_url", "tls_cn", "tls_issuer", "tls_not_after", "tls_verify_error"])
         for r in results:
             tls = r["tls"] or {}
             api = r.get("api") or {}
+            docs = " | ".join(f'{d["kind"]}:{d["path"]}' for d in r.get("api_docs", []))
             w.writerow([r["host"], "evet" if r["live"] else "hayır",
                         api.get("verdict", ""), api.get("confidence", ""), api.get("gateway") or "",
                         " | ".join(api.get("signals", [])),
+                        docs,
                         r["https"].get("status"), r["http"].get("status"),
                         r["https"].get("server") or r["http"].get("server", ""),
                         r["https"].get("content_type") or r["http"].get("content_type", ""),
@@ -325,8 +401,9 @@ def main():
                         tls.get("subject_cn", ""), tls.get("issuer", ""), tls.get("not_after", ""),
                         tls.get("verify_error", "")])
 
-    log.info("Tamamlandı. Canlı: %d/%d | API: %d | Çıktı: %s | %s",
-             live_count, len(hosts), live_api, out_json, out_csv)
+    doc_note = f" | Doküman ifşası: {doc_hosts} host" if args.api_docs else ""
+    log.info("Tamamlandı. Canlı: %d/%d | API: %d%s | Çıktı: %s | %s",
+             live_count, len(hosts), live_api, doc_note, out_json, out_csv)
 
 
 if __name__ == "__main__":

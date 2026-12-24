@@ -85,6 +85,13 @@ def score_asset(sub: dict, live: dict | None) -> dict:
         score += W["tls_verify_error"]
         reasons.append(f"TLS doğrulama hatası: {tls['verify_error']}")
 
+    # Açıkta API dokümanı/şeması (OpenAPI/Swagger/OpenID) -> tüm uç haritası ifşa
+    docs = live.get("api_docs") or []
+    if docs:
+        score += W.get("api_doc_exposed", 25)
+        kinds = ", ".join(sorted({d.get("kind", "") for d in docs}))
+        reasons.append(f"açıkta API dokümanı ({kinds})")
+
     # Ana ASN dışında (gölge BT / yanlış konumlanmış varlık sinyali)
     if sub.get("resolved_ips") and not sub.get("in_primary_asn") and not sub.get("in_related_asn"):
         score += W["shadow_it"]
