@@ -193,188 +193,210 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>telco-asm-recon · Keşif Paneli</title>
 <style>
+ /* ss7-monitor tasarım dili: koyu tema, lacivert-indigo marka, Segoe UI */
  :root{
-   --bg:#0b0e14; --bg2:#0f131b; --card:#151a24; --card2:#1a2130; --line:#272e3d;
-   --mut:#8b94a7; --fg:#e8ebf2; --accent:#6366f1; --accent2:#818cf8;
-   --ok:#34d399; --warn:#fbbf24; --bad:#f87171; --info:#60a5fa;
-   --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 24px rgba(0,0,0,.25);
+   --bg:#0e1116; --card:#181c22; --field:#252a32; --field2:#1b212b;
+   --line:rgba(255,255,255,.06); --line2:rgba(255,255,255,.08);
+   --fg:#f7f8fa; --fg2:#d8dce3; --mut:#8b93a1; --mut2:#6a7280;
+   --indigo:#3d63b3; --indigo6:#244a99; --indigo4:#6286cc; --indigo3:#8eaadf; --indigo7:#1c3c80;
+   --ok:#34d399; --warn:#facc15; --bad:#ef4444;
  }
  *{box-sizing:border-box}
  html,body{margin:0}
- body{font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
-   background:radial-gradient(1200px 600px at 80% -10%,#141a27 0,var(--bg) 55%);color:var(--fg);min-height:100vh}
+ body{font:14px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,BlinkMacSystemFont,sans-serif;
+   background:var(--bg);color:var(--fg2);-webkit-font-smoothing:antialiased}
  .mut{color:var(--mut)}
- a{color:var(--accent2);text-decoration:none} a:hover{text-decoration:underline}
+ a{color:var(--indigo3);text-decoration:none} a:hover{text-decoration:underline}
+ ::selection{background:rgba(98,134,204,.35)}
+ :focus-visible{outline:2px solid rgba(61,99,179,.8);outline-offset:2px}
+ ::-webkit-scrollbar{width:10px;height:10px}
+ ::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:9999px;border:3px solid transparent;background-clip:content-box}
+ td,.mono,.st,.score{font-variant-numeric:tabular-nums}
+ @keyframes slideIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+ @keyframes ping{75%,100%{transform:scale(2);opacity:0}}
 
- /* Top bar */
- .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;
-   padding:14px 26px;background:rgba(13,17,25,.82);backdrop-filter:blur(10px);
-   border-bottom:1px solid var(--line)}
- .logo{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;
-   background:linear-gradient(135deg,var(--accent),#4f46e5);box-shadow:0 4px 14px rgba(99,102,241,.4);flex:0 0 auto}
- .logo svg{width:20px;height:20px;stroke:#fff;fill:none;stroke-width:1.8}
- .brand{display:flex;flex-direction:column;line-height:1.15}
- .brand b{font-size:16px;letter-spacing:.2px} .brand span{font-size:12px;color:var(--mut)}
- .badge{margin-left:auto;display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--mut);
-   background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 12px}
- .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(52,211,153,.18)}
+ /* Üst çubuk (h-48, sticky, blur) */
+ .top{position:sticky;top:0;z-index:40;display:flex;height:48px;align-items:center;gap:16px;
+   padding:0 16px;border-bottom:1px solid var(--line);
+   background:rgba(14,17,22,.82);backdrop-filter:blur(10px)}
+ .brand{display:flex;align-items:center;gap:8px;flex:0 0 auto;background:none;border:0;cursor:pointer;padding:4px}
+ .mark{display:grid;height:24px;width:24px;place-items:center;border-radius:6px;
+   background:rgba(61,99,179,.15);box-shadow:inset 0 0 0 1px rgba(98,134,204,.3)}
+ .mark span{height:8px;width:8px;border-radius:3px;background:var(--indigo4)}
+ .brand b{font-size:14px;font-weight:600;letter-spacing:-.2px;color:var(--fg)}
+ .vdiv{height:20px;width:1px;background:var(--line2);flex:0 0 auto}
+ .tabs{display:flex;align-items:center;gap:2px;flex:1;min-width:0}
+ .tab{display:flex;height:32px;align-items:center;gap:6px;border:0;background:none;cursor:pointer;
+   border-radius:6px;padding:0 12px;font-size:13px;font-weight:500;color:var(--mut)}
+ .tab:hover{background:rgba(255,255,255,.04);color:var(--fg2)}
+ .tab.active{background:rgba(255,255,255,.07);color:var(--fg)}
+ .tab .badge{border-radius:999px;background:rgba(61,99,179,.9);color:#fff;font-size:10px;font-weight:700;
+   padding:1px 6px;line-height:1.4;font-family:ui-monospace,monospace}
+ .status{display:inline-flex;align-items:center;gap:7px;border-radius:999px;background:rgba(255,255,255,.04);
+   box-shadow:inset 0 0 0 1px var(--line);padding:5px 11px;font-size:12px;color:var(--mut);flex:0 0 auto}
+ .status .d{width:7px;height:7px;border-radius:50%;background:var(--ok)}
 
- main{max-width:1180px;margin:0 auto;padding:26px 26px 60px}
+ main{max-width:1180px;margin:0 auto;padding:22px 16px 60px}
+ section{animation:slideIn .18s ease}
 
- /* Cards */
- .card{background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);
-   padding:20px 22px;margin-bottom:20px}
- .card.pad0{padding:0;overflow:hidden}
+ /* Kartlar */
+ .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin-bottom:18px}
  .chead{display:flex;align-items:center;gap:10px;margin-bottom:16px}
- .chead .idx{width:24px;height:24px;border-radius:7px;background:var(--card2);border:1px solid var(--line);
-   display:grid;place-items:center;font-size:12px;font-weight:700;color:var(--accent2);flex:0 0 auto}
- .chead h2{margin:0;font-size:15px;font-weight:650} .chead .sub{color:var(--mut);font-size:12.5px}
+ .chead .ix{display:grid;height:22px;width:22px;place-items:center;border-radius:6px;background:rgba(255,255,255,.05);
+   box-shadow:inset 0 0 0 1px var(--line);font-size:11px;font-weight:700;color:var(--indigo3);flex:0 0 auto}
+ .chead h2{margin:0;font-size:14px;font-weight:600;color:var(--fg)} .chead .sub{color:var(--mut);font-size:12.5px}
 
  /* Form */
- label.lbl{font-size:12px;color:var(--mut);display:block;margin-bottom:6px;font-weight:500}
- input,button,select{font:inherit}
- input[type=text],input[type=number],select{background:var(--bg2);border:1px solid var(--line);color:var(--fg);
-   border-radius:9px;padding:9px 12px;outline:none;transition:border-color .15s,box-shadow .15s}
- input[type=text]:focus,input[type=number]:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(99,102,241,.18)}
+ label.lbl{display:block;font-size:12px;color:var(--mut);margin-bottom:6px}
+ input,button,select{font:inherit;color:var(--fg2)}
+ input[type=text],input[type=number],input[type=search],select{background:var(--field);
+   border:1px solid var(--line2);border-radius:8px;padding:8px 11px;transition:border-color .15s,box-shadow .15s}
+ input:focus,select:focus{outline:none;border-color:rgba(61,99,179,.7);box-shadow:0 0 0 3px rgba(61,99,179,.15)}
+ input::placeholder{color:var(--mut2)}
+ input[type=checkbox]{width:15px;height:15px;accent-color:var(--indigo)}
  .row{display:flex;gap:14px;align-items:flex-end;flex-wrap:wrap}
- .check{display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--fg);cursor:pointer;user-select:none}
- .check input{width:16px;height:16px;accent-color:var(--accent)}
- button{background:linear-gradient(135deg,var(--accent),#4f46e5);border:0;color:#fff;border-radius:9px;
-   padding:9px 18px;cursor:pointer;font-weight:600;transition:filter .15s,opacity .15s}
- button:hover{filter:brightness(1.08)} button:active{filter:brightness(.95)}
- button:disabled{opacity:.45;cursor:not-allowed;filter:none}
- button.sec{background:var(--card2);border:1px solid var(--line);color:var(--fg);font-weight:500}
- button.danger{background:linear-gradient(135deg,#ef4444,#b91c1c)}
- button.sm{padding:5px 11px;font-size:12.5px;border-radius:8px}
+ .check{display:inline-flex;gap:8px;align-items:center;font-size:13px;color:var(--fg2);cursor:pointer;user-select:none}
+ button{border:0;border-radius:6px;padding:8px 16px;cursor:pointer;font-weight:600;font-size:13px;
+   background:var(--indigo6);color:#fff;transition:background .15s,opacity .15s}
+ button:hover{background:var(--indigo)} button:disabled{opacity:.45;cursor:not-allowed}
+ button.sec{background:rgba(255,255,255,.05);box-shadow:inset 0 0 0 1px var(--line2);color:var(--fg2);font-weight:500}
+ button.sec:hover{background:rgba(255,255,255,.09)}
+ button.danger{background:#b91c1c} button.danger:hover{background:#dc2626}
+ button.sm{padding:5px 11px;font-size:12.5px}
 
- /* Operator list */
- .ops{max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin-top:12px;background:var(--bg2)}
- .op{display:flex;gap:11px;padding:9px 14px;border-bottom:1px solid #202736;align-items:center;cursor:pointer}
- .op:last-child{border-bottom:0} .op:hover{background:var(--card2)}
- .op input{width:16px;height:16px;accent-color:var(--accent)}
- .op code{color:var(--accent2);font-size:12px;background:var(--card2);padding:1px 7px;border-radius:6px}
- .op b{font-weight:600} .op .web{color:var(--mut);font-size:12px;margin-left:auto}
+ /* Operatör listesi */
+ .ops{max-height:300px;overflow:auto;border:1px solid var(--line2);border-radius:8px;margin-top:12px;background:var(--bg)}
+ .op{display:flex;gap:11px;padding:9px 13px;border-bottom:1px solid var(--line);align-items:center;cursor:pointer}
+ .op:last-child{border-bottom:0} .op:hover{background:rgba(255,255,255,.03)}
+ .op input{width:15px;height:15px;accent-color:var(--indigo)}
+ .op code{color:var(--indigo3);font-size:12px;background:rgba(255,255,255,.05);padding:1px 7px;border-radius:5px;font-family:ui-monospace,monospace}
+ .op b{font-weight:600;color:var(--fg)} .op .web{color:var(--mut);font-size:12px;margin-left:auto}
 
- /* warning */
- .warn{display:flex;gap:10px;background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.3);
-   color:#f4d58a;padding:11px 14px;border-radius:10px;font-size:12.5px;margin-top:16px;line-height:1.5}
- .warn.hot{background:rgba(248,113,113,.08);border-color:rgba(248,113,113,.35);color:#f7b4b4}
+ /* Uyarı kutuları */
+ .warn{display:flex;gap:9px;padding:11px 13px;border-radius:9px;font-size:12.5px;line-height:1.5;margin-top:16px}
+ .warn.base{background:rgba(250,204,21,.07);box-shadow:inset 0 0 0 1px rgba(250,204,21,.25);color:#f3d494}
+ .warn.hot{background:rgba(239,68,68,.08);box-shadow:inset 0 0 0 1px rgba(239,68,68,.3);color:#f6b4b4}
 
- /* status + log */
+ /* Durum + log */
  .statusline{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:12px}
  .pill{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;padding:5px 12px;border-radius:999px;
-   background:var(--card2);border:1px solid var(--line)}
- .pill .sp{width:9px;height:9px;border-radius:50%;background:var(--mut)}
+   background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px var(--line)}
+ .pill .sp{width:8px;height:8px;border-radius:50%;background:var(--mut)}
  .pill.run .sp{background:var(--warn);animation:pulse 1.1s infinite}
  .pill.done .sp{background:var(--ok)} .pill.err .sp{background:var(--bad)} .pill.cancel .sp{background:var(--mut)}
- @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
- #log{background:#070a0f;border:1px solid var(--line);border-radius:10px;padding:12px 14px;
-   font-family:ui-monospace,"Cascadia Code",Consolas,monospace;font-size:12px;white-space:pre-wrap;
+ @keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+ #log{background:#070a0f;border:1px solid var(--line);border-radius:9px;padding:12px 14px;
+   font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:12px;white-space:pre-wrap;
    max-height:260px;overflow:auto;color:#9fb0c3}
 
- /* KPIs */
- .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:14px;margin-bottom:18px}
- .kpi{position:relative;background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px 16px;overflow:hidden}
+ /* KPI */
+ .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:12px;margin-bottom:18px}
+ .kpi{position:relative;background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:13px 15px;overflow:hidden}
  .kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--mut)}
  .kpi.high::before{background:var(--bad)} .kpi.med::before{background:var(--warn)}
- .kpi.low::before{background:var(--info)} .kpi.tot::before{background:var(--accent)} .kpi.api::before{background:var(--ok)}
- .kpi .n{font-size:26px;font-weight:750;letter-spacing:-.5px} .kpi .l{color:var(--mut);font-size:12px;margin-top:2px}
- .kpi.high .n{color:var(--bad)} .kpi.med .n{color:var(--warn)} .kpi.low .n{color:var(--info)} .kpi.api .n{color:var(--ok)}
+ .kpi.low::before{background:var(--indigo4)} .kpi.api::before{background:var(--ok)} .kpi.tot::before{background:var(--indigo)}
+ .kpi .n{font-size:24px;font-weight:700;letter-spacing:-.5px;color:var(--fg)} .kpi .l{color:var(--mut);font-size:12px;margin-top:2px}
+ .kpi.high .n{color:#fca5a5} .kpi.med .n{color:#fde047} .kpi.low .n{color:var(--indigo3)} .kpi.api .n{color:var(--ok)}
 
- /* toolbar */
+ /* Araç çubuğu */
  .toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
- .toolbar input[type=search]{min-width:230px;flex:1;background:var(--bg2);border:1px solid var(--line);color:var(--fg);
-   border-radius:9px;padding:9px 12px}
- .toolbar input[type=search]:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(99,102,241,.18);outline:none}
+ .toolbar input[type=search]{min-width:230px;flex:1}
  .toolbar .cnt{margin-left:auto;color:var(--mut);font-size:12.5px}
 
- /* table */
+ /* Tablo */
  .tablewrap{border:1px solid var(--line);border-radius:12px;overflow:auto;max-height:560px}
  table{width:100%;border-collapse:collapse;font-size:13px}
- th,td{padding:10px 13px;text-align:left;border-bottom:1px solid #1e2534;vertical-align:top}
- thead th{color:var(--mut);background:var(--card2);position:sticky;top:0;font-weight:600;font-size:12px;
-   text-transform:uppercase;letter-spacing:.4px;z-index:1}
- tbody tr:hover{background:var(--card2)} tbody tr.hide{display:none} tbody tr:last-child td{border-bottom:0}
- .score{font-weight:750;font-variant-numeric:tabular-nums}
- .sev{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap}
- .sv-high{background:rgba(248,113,113,.15);color:var(--bad)} .sv-med{background:rgba(251,191,36,.15);color:var(--warn)}
- .sv-low{background:rgba(96,165,250,.15);color:var(--info)} .sv-info{background:var(--card2);color:var(--mut)}
- .host a{color:var(--fg);font-weight:600} .host a:hover{color:var(--accent2)}
- .apibadge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600;white-space:nowrap}
- .ab-sure{background:rgba(52,211,153,.15);color:var(--ok)} .ab-maybe{background:rgba(251,191,36,.14);color:var(--warn)}
- .ab-web{background:var(--card2);color:var(--mut)} .ab-doc{background:rgba(99,102,241,.18);color:var(--accent2);margin-left:5px}
+ th,td{padding:9px 13px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+ thead th{color:var(--mut);background:var(--field2);position:sticky;top:0;font-weight:600;font-size:11px;
+   text-transform:uppercase;letter-spacing:.5px;z-index:1}
+ tbody tr:hover{background:rgba(255,255,255,.03)} tbody tr.hide{display:none} tbody tr:last-child td{border-bottom:0}
+ .score{font-weight:700}
+ .sev{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;white-space:nowrap;box-shadow:inset 0 0 0 1px transparent}
+ .sv-high{color:#fca5a5;background:rgba(239,68,68,.1);box-shadow:inset 0 0 0 1px rgba(239,68,68,.2)}
+ .sv-med{color:#fde047;background:rgba(250,204,21,.1);box-shadow:inset 0 0 0 1px rgba(250,204,21,.2)}
+ .sv-low{color:var(--indigo3);background:rgba(61,99,179,.12);box-shadow:inset 0 0 0 1px rgba(61,99,179,.25)}
+ .sv-info{color:var(--mut);background:rgba(255,255,255,.05)}
+ .host a{color:var(--fg2);font-weight:600} .host a:hover{color:var(--indigo3)}
+ .apibadge{display:inline-block;padding:2px 8px;border-radius:5px;font-size:11px;font-weight:600;white-space:nowrap;margin-right:4px}
+ .ab-sure{color:var(--ok);background:rgba(52,211,153,.13)} .ab-maybe{color:#fde047;background:rgba(250,204,21,.12)}
+ .ab-web{color:var(--mut);background:rgba(255,255,255,.05)} .ab-doc{color:var(--indigo3);background:rgba(61,99,179,.18)}
+ .ab-tech{color:#d8b4fe;background:rgba(192,132,252,.15)}
  .st{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#aeb6c7;white-space:nowrap}
  .reasons{color:#aeb6c7;font-size:12px}
- .empty{padding:40px;text-align:center;color:var(--mut);font-size:13px}
+ .empty{padding:40px;text-align:center;color:var(--mut)}
  .files{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;font-size:13px;color:var(--mut)}
- .files .dl{display:inline-flex;gap:8px}
- footer{max-width:1180px;margin:0 auto;padding:0 26px 40px;color:var(--mut);font-size:12px}
+ footer{max-width:1180px;margin:0 auto;padding:0 16px 40px;color:var(--mut2);font-size:12px}
 </style></head><body>
 
-<div class="topbar">
-  <div class="logo"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.4-3 7.7-7 9-4-1.3-7-4.6-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg></div>
-  <div class="brand"><b>telco-asm-recon</b><span>Pasif OSINT · Saldırı Yüzeyi Keşfi</span></div>
-  <div class="badge"><span class="dot"></span> 127.0.0.1 · yalnız yerel</div>
+<div class="top">
+  <button class="brand" onclick="setTab('kesif')">
+    <span class="mark"><span></span></span><b>telco-asm-recon</b>
+  </button>
+  <div class="vdiv"></div>
+  <div class="tabs">
+    <button class="tab active" data-tab="kesif" onclick="setTab('kesif')">Keşif</button>
+    <button class="tab" data-tab="sonuc" onclick="setTab('sonuc')">Sonuçlar <span class="badge" id="tabCount" style="display:none">0</span></button>
+  </div>
+  <span class="status"><span class="d"></span> 127.0.0.1 · yalnız yerel</span>
 </div>
 
 <main>
- <!-- 1. Hedef + 2. Operatör -->
- <div class="card">
-  <div class="chead"><span class="idx">1</span><h2>Hedef &amp; operatör seçimi</h2>
-    <span class="sub">Ülke gir, operatörleri getir, taranacakları seç.</span></div>
-  <div class="row">
-   <div><label class="lbl">Ülke adı veya 2-harf ISO kodu</label>
-    <input type="text" id="country" placeholder="TR, FR, KW, DE, GB…" style="width:230px"></div>
-   <button id="btnOps">Operatörleri getir</button>
-   <div><label class="lbl">Subdomain limiti</label><input type="number" id="maxSubs" value="300" style="width:120px"></div>
-   <label class="check"><input type="checkbox" id="probe" checked> HTTP canlılık + TLS</label>
-   <label class="check"><input type="checkbox" id="apiDocs"> API dokümanı kontrolü <span class="mut">(aktif)</span></label>
-  </div>
-
-  <div id="opsWrap" style="display:none">
-   <div class="row" style="margin-top:14px">
-    <button class="sec sm" id="selAll">Tümünü seç</button>
-    <button class="sec sm" id="selNone">Temizle</button>
-    <span class="mut" id="opCount" style="font-size:12.5px"></span>
+ <section id="tab-kesif">
+  <div class="card" id="cfgCard">
+   <div class="chead"><span class="ix">1</span><h2>Hedef &amp; operatör seçimi</h2>
+     <span class="sub">Ülke gir, operatörleri getir, taranacakları seç.</span></div>
+   <div class="row">
+    <div><label class="lbl">Ülke adı veya 2-harf ISO kodu</label>
+     <input type="text" id="country" placeholder="TR, FR, KW, DE, GB…" style="width:230px"></div>
+    <button id="btnOps">Operatörleri getir</button>
+    <div><label class="lbl">Subdomain limiti</label><input type="number" id="maxSubs" value="300" style="width:120px"></div>
+    <label class="check"><input type="checkbox" id="probe" checked> HTTP canlılık + TLS</label>
+    <label class="check"><input type="checkbox" id="apiDocs"> API dokümanı kontrolü <span class="mut">(aktif)</span></label>
    </div>
-   <div class="ops" id="ops"></div>
-   <div class="row" style="margin-top:14px"><button id="btnScan">▶ Taramayı başlat</button></div>
+   <div id="opsWrap" style="display:none">
+    <div class="row" style="margin-top:14px">
+     <button class="sec sm" id="selAll">Tümünü seç</button>
+     <button class="sec sm" id="selNone">Temizle</button>
+     <span class="mut" id="opCount" style="font-size:12.5px"></span>
+    </div>
+    <div class="ops" id="ops"></div>
+    <div class="row" style="margin-top:14px"><button id="btnScan">▶ Taramayı başlat</button></div>
+   </div>
+   <div class="warn base" id="warnBase">⚠ Bu araç yalnız keşif yapar (exploit/DoS yok). Yalnızca sahibi olduğunuz
+    ya da yazılı pentest kapsamındaki varlıklarda çalıştırın; bulguları sorumlu ifşa ile iletin.</div>
+   <div class="warn hot" id="warnActive" style="display:none">🔴 <b>Aktif mod:</b> “API dokümanı kontrolü”
+    açık — canlı host’lara doğrudan GET atılır. Yalnız <b>yetkili kapsamda</b> kullanın.</div>
   </div>
 
-  <div class="warn" id="warnBase">⚠ Bu araç yalnız keşif yapar (exploit/DoS yok). Yalnızca sahibi olduğunuz
-   ya da yazılı pentest kapsamındaki varlıklarda çalıştırın; bulguları sorumlu ifşa ile iletin.</div>
-  <div class="warn hot" id="warnActive" style="display:none">🔴 <b>Aktif mod:</b> “API dokümanı kontrolü”
-   açık — canlı host’lara bilinen doküman yollarına doğrudan GET atılır. Yalnız <b>yetkili kapsamda</b> kullanın.</div>
- </div>
-
- <!-- Çalışma / log -->
- <div class="card" id="runPanel" style="display:none">
-  <div class="statusline">
-   <span class="pill" id="statusPill"><span class="sp"></span><span id="status">Hazır</span></span>
-   <button id="btnStop" class="sec sm danger" style="color:#fff">■ Durdur</button>
+  <div class="card" id="runPanel" style="display:none">
+   <div class="statusline">
+    <span class="pill" id="statusPill"><span class="sp"></span><span id="status">Hazır</span></span>
+    <button id="btnStop" class="sec sm danger" style="color:#fff">■ Durdur</button>
+   </div>
+   <div id="log"></div>
   </div>
-  <div id="log"></div>
- </div>
+ </section>
 
- <!-- Sonuçlar -->
- <div class="card" id="resPanel" style="display:none">
-  <div class="chead"><span class="idx">✓</span><h2>Sonuçlar</h2>
-    <span class="sub">Skorlar pasif sinyallere dayalı inceleme önceliğidir — zafiyet kanıtı değildir.</span></div>
-  <div class="kpis" id="kpis"></div>
-  <div class="files" id="files"></div>
-  <div class="toolbar">
-   <input id="q" type="search" placeholder="Ara: host veya gerekçe…">
-   <select id="fsev"><option value="">Öncelik: hepsi</option><option>YÜKSEK</option><option>ORTA</option><option>DÜŞÜK</option><option>BİLGİ</option></select>
-   <select id="fcls"><option value="">Sınıf: hepsi</option><option value="ANA-ASN">ANA-ASN</option><option value="GRUP-ASN">GRUP-ASN</option><option value="DIŞ/CDN">DIŞ/CDN</option><option value="ÇÖZÜLEMEDİ">Çözülemedi</option></select>
-   <select id="fapi"><option value="">API: hepsi</option><option value="sure">API (kesin)</option><option value="maybe">API (olası)</option><option value="web">Web</option></select>
-   <label class="check"><input type="checkbox" id="flive"> Yalnız canlı</label>
-   <span class="cnt" id="cnt"></span>
+ <section id="tab-sonuc" style="display:none">
+  <div class="card" id="resPanel">
+   <div class="chead"><span class="ix">✓</span><h2>Sonuçlar</h2>
+     <span class="sub">Skorlar pasif sinyallere dayalı inceleme önceliğidir — zafiyet kanıtı değildir.</span></div>
+   <div class="kpis" id="kpis"></div>
+   <div class="files" id="files"></div>
+   <div class="toolbar">
+    <input id="q" type="search" placeholder="Ara: host veya gerekçe…">
+    <select id="fsev"><option value="">Öncelik: hepsi</option><option>YÜKSEK</option><option>ORTA</option><option>DÜŞÜK</option><option>BİLGİ</option></select>
+    <select id="fcls"><option value="">Sınıf: hepsi</option><option value="ANA-ASN">ANA-ASN</option><option value="GRUP-ASN">GRUP-ASN</option><option value="DIŞ/CDN">DIŞ/CDN</option><option value="ÇÖZÜLEMEDİ">Çözülemedi</option></select>
+    <select id="fapi"><option value="">API: hepsi</option><option value="sure">API (kesin)</option><option value="maybe">API (olası)</option><option value="web">Web</option></select>
+    <label class="check"><input type="checkbox" id="flive"> Yalnız canlı</label>
+    <span class="cnt" id="cnt"></span>
+   </div>
+   <div class="tablewrap"><table id="tbl">
+    <thead><tr><th style="width:52px">Skor</th><th style="width:78px">Öncelik</th><th>Host</th>
+      <th style="width:160px">API / Teknoloji</th><th style="width:150px">Durum</th><th>IP / Sınıf</th><th>Gerekçe</th></tr></thead>
+    <tbody></tbody></table></div>
   </div>
-  <div class="tablewrap"><table id="tbl">
-   <thead><tr><th style="width:52px">Skor</th><th style="width:78px">Öncelik</th><th>Host</th>
-     <th style="width:120px">API</th><th style="width:150px">Durum</th><th>IP / Sınıf</th><th>Gerekçe</th></tr></thead>
-   <tbody></tbody></table></div>
- </div>
+ </section>
 </main>
 <footer>telco-asm-recon · yalnız yetkili hedeflerde kullanın · çıktılar yalnızca bu makinede saklanır</footer>
 
@@ -382,6 +404,12 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
 const $=s=>document.querySelector(s);
 let OPS=[], CURJOB=null, ASSETS=[];
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function setTab(name){
+  document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
+  $('#tab-kesif').style.display = name==='kesif'?'':'none';
+  $('#tab-sonuc').style.display = name==='sonuc'?'':'none';
+}
 
 $('#apiDocs').onchange=()=>{ $('#warnActive').style.display=$('#apiDocs').checked?'flex':'none'; };
 
@@ -412,7 +440,7 @@ $('#btnScan').onclick=async()=>{
   const chosen=[...document.querySelectorAll('#ops input:checked')].map(c=>OPS[+c.dataset.i]);
   if(!chosen.length){alert('En az bir operatör seçin');return;}
   $('#btnScan').disabled=true;
-  $('#runPanel').style.display='block'; $('#resPanel').style.display='none';
+  setTab('kesif'); $('#runPanel').style.display='block';
   $('#log').textContent=''; setStatus('queued');
   const body={operators:chosen,label:$('#country').value.trim()||'tarama',
     max_subs:+$('#maxSubs').value||300, probe:$('#probe').checked, api_docs:$('#apiDocs').checked};
@@ -458,6 +486,9 @@ function apiBadge(L){
     const kinds=[...new Set(L.api_docs.map(d=>d.kind))].join(',');
     html+=`<span class="apibadge ab-doc" title="${esc(kinds)}">DOC</span>`;
   }
+  (L&&L.tech||[]).filter(t=>t.sensitive).slice(0,2).forEach(t=>{
+    html+=`<span class="apibadge ab-tech">${esc(t.name)}</span>`;
+  });
   return html;
 }
 
@@ -473,9 +504,9 @@ function render(res){
 
   const names=Object.values(res.files||{});
   if(names.length){
-    $('#files').innerHTML='<span class="dl">İndir: '+Object.entries(res.files).map(([k,v])=>
+    $('#files').innerHTML='<span>İndir: '+Object.entries(res.files).map(([k,v])=>
       `<a href="/api/file?name=${encodeURIComponent(v)}" target="_blank">${k.toUpperCase()}</a>`).join(' · ')+'</span>'
-      +'<button id="btnDel" class="sec sm danger" style="color:#fff">Sonuçları sil</button>';
+      +'<button id="btnDel" class="danger sm" style="color:#fff">Sonuçları sil</button>';
     $('#btnDel').onclick=async()=>{
       if(!confirm('Bu taramanın çıktı dosyaları diskten silinsin mi?\n'+names.join('\n')))return;
       $('#btnDel').disabled=true; $('#btnDel').textContent='Siliniyor…';
@@ -508,7 +539,8 @@ function render(res){
     tb.appendChild(tr);
   });
   applyFilters();
-  $('#resPanel').style.display='block';
+  const n=ASSETS.length; const b=$('#tabCount'); b.textContent=n; b.style.display=n?'inline-block':'none';
+  setTab('sonuc');
 }
 
 function applyFilters(){
@@ -516,7 +548,7 @@ function applyFilters(){
         ap=$('#fapi').value, lv=$('#flive').checked;
   let n=0; const rows=[...document.querySelectorAll('#tbl tbody tr')];
   rows.forEach(r=>{
-    if(!r.dataset.sev && !r.dataset.s){return;} // empty-state row
+    if(!r.dataset.sev && !r.dataset.s){return;}
     const ok=(!t||(r.dataset.s||'').indexOf(t)>=0)
       &&(!sv||r.dataset.sev===sv)&&(!cl||r.dataset.cls===cl)
       &&(!ap||r.dataset.api===ap)&&(!lv||r.dataset.live==='1');
