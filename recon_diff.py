@@ -174,6 +174,11 @@ def main():
     p.add_argument("new", help="Yeni recon_*.json")
     p.add_argument("--html", help="HTML diff raporu yolu (opsiyonel)")
     p.add_argument("--json", dest="json_out", help="JSON diff çıktısı yolu (opsiyonel)")
+    p.add_argument("--alert-slack", default=None, metavar="URL",
+                   help="Değişiklik varsa Slack incoming webhook'una bildir.")
+    p.add_argument("--alert-webhook", default=None, metavar="URL",
+                   help="Değişiklik varsa genel JSON webhook'a bildir (SIEM/Teams vb.).")
+    p.add_argument("--label", default=None, help="Bildirimde görünecek hedef etiketi (ör. ülke/operatör).")
     args = p.parse_args()
 
     d = diff(_load_assets(args.old), _load_assets(args.new))
@@ -184,6 +189,11 @@ def main():
         print(f"JSON diff: {args.json_out}")
     if args.html:
         print(f"HTML diff: {write_html(d, args.old, args.new, args.html)}")
+    if args.alert_slack or args.alert_webhook:
+        from notify import notify_diff
+        label = args.label or args.new.rsplit(".", 1)[0]
+        n = notify_diff(d, label, slack=args.alert_slack, webhook=args.alert_webhook)
+        print(f"Bildirim: {n} hedefe gönderildi." if n else "Bildirim: gönderilmedi (değişiklik yok ya da hedef yok).")
 
 
 if __name__ == "__main__":

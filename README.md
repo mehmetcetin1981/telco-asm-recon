@@ -173,6 +173,27 @@ eski ve yeni çıktıları karşılaştır — iki tarama arasında **yeni açı
 python recon_diff.py recon_<sorgu>_hafta1.json recon_<sorgu>_hafta2.json --html diff.html
 ```
 
+### Uyarı / bildirim (nöbetçi mod)
+
+Tarama ya da diff sonrası **YÜKSEK/ORTA** bulgu (veya yeni varlık / önem artışı /
+yeni TLS hatası) çıkınca **Slack** veya genel bir **webhook'a** (SIEM, Teams,
+kendi servisin) otomatik bildirim gider. Hedef URL verilmezse hiçbir şey
+gönderilmez. Bildirim kullanıcının **kendi sink'ine** gider (hedefe değil).
+
+```bash
+# Tarama sonrası YÜKSEK/ORTA bulguları Slack'e
+python recon.py "<sorgu>" --alert-slack https://hooks.slack.com/services/XXX --alert-min ORTA
+# İki tarama arası değişikliği webhook'a
+python recon_diff.py eski.json yeni.json --alert-webhook https://siem.example/ingest --label "<sorgu>"
+```
+
+Varsayılanlar `config.yaml → alerts` altından da verilebilir (`slack_webhook`,
+`webhook`, `min_severity`).
+
+**Zamanlama (sürekli izleme):** periyodik tarama + diff + bildirim zincirini
+cron (Linux/macOS) ya da Görev Zamanlayıcı (Windows) ile kurabilirsin; örn.
+haftalık `recon.py … --alert-slack …` veya baseline'a karşı `recon_diff.py … --alert-slack …`.
+
 ## Anonimlik (Tor / proxy)
 
 Kaynak IP'yi gizlemek için **tüm trafiği Tor'dan** (ya da kendi proxy'nizden)

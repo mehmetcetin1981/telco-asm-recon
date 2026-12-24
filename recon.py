@@ -164,11 +164,21 @@ def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  probe_workers: int, do_probe: bool, verbose: bool,
                  operators: list[dict] | None = None,
                  proxy: str | None = None, user_agent: str | None = None,
-                 api_docs: bool = False, shodan: bool = True) -> dict[str, str]:
+                 api_docs: bool = False, shodan: bool = True,
+                 alert_slack: str | None = None, alert_webhook: str | None = None,
+                 alert_min: str | None = None) -> dict[str, str]:
     report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
                                  probe_workers, do_probe, verbose, operators,
                                  proxy=proxy, user_agent=user_agent, api_docs=api_docs,
                                  shodan=shodan)
+    # Uyarı/bildirim (hedef URL verildiyse): YÜKSEK/ORTA bulguları sink'e ilet
+    try:
+        from notify import notify_scan
+        notify_scan([{**x, "host": x["sub"]["host"]} for x in scored], query,
+                    slack=alert_slack, webhook=alert_webhook, min_severity=alert_min,
+                    logger=setup_logging(verbose))
+    except Exception as exc:  # bildirim hatası taramayı bozmasın
+        setup_logging(verbose).warning("Bildirim atlandı: %s", str(exc)[:120])
     base = f"recon_{query.strip().lower().replace(' ', '_')}"
     paths = {
         "json": _write_json(query, report, scored, base + ".json"),
@@ -343,6 +353,12 @@ def main():
                         "(hedefe doğrudan istek gider — YALNIZ yetkili kapsamda).")
     p.add_argument("--no-shodan", action="store_true",
                    help="Shodan InternetDB zenginleştirmesini kapat (pasif açık port/CVE).")
+    p.add_argument("--alert-slack", default=None, metavar="URL",
+                   help="Tarama sonrası YÜKSEK/ORTA bulguları Slack incoming webhook'una gönder.")
+    p.add_argument("--alert-webhook", default=None, metavar="URL",
+                   help="Tarama sonrası bulguları genel JSON webhook'a gönder (SIEM/Teams vb.).")
+    p.add_argument("--alert-min", default=None, metavar="SEV",
+                   help="Bildirim eşiği: YÜKSEK/ORTA/DÜŞÜK/BİLGİ (varsayılan config).")
     add_network_args(p)
     args = p.parse_args()
 
@@ -361,11 +377,13 @@ def main():
             return
         run_pipeline(label, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose, operators=ops,
-                     proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan)
+                     proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
+                     alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min)
     else:
         run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose,
-                     proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan)
+                     proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
+                     alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min)
 
 
 if __name__ == "__main__":

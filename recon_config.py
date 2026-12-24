@@ -38,6 +38,14 @@ DEFAULTS: dict = {
     },
     # Grup/iştirak ASN eşleştirmeleri: {ana_asn: [ilişkili_asn, ...]}  (varsayılan boş)
     "related_asns": {},
+    # --- Uyarı / bildirim (sürekli izleme) ---------------------------------
+    # Tarama veya iki tarama arası diff sonrası YÜKSEK/ORTA bulgu çıkınca otomatik
+    # bildirim. Hedef URL boşsa gönderilmez. CLI: --alert-slack / --alert-webhook.
+    "alerts": {
+        "slack_webhook": "",   # https://hooks.slack.com/services/...
+        "webhook": "",         # genel JSON POST (SIEM/Teams/kendi servisi)
+        "min_severity": "ORTA",  # bu önem ve üstü bildirilir (YÜKSEK/ORTA/DÜŞÜK/BİLGİ)
+    },
     # --- Ağ / anonimlik ----------------------------------------------------
     # Tüm istekleri (OSINT kaynakları + HTTP probe + TLS + DNS) bir proxy'den
     # geçirip kaynak IP'yi gizler. CLI'de --tor / --proxy ile de verilebilir.
