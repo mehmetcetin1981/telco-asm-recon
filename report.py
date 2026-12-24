@@ -60,12 +60,17 @@ def build_summary(data: dict, path: str, top: int = 12) -> str:
     ops = data.get("operators", [])
     s = _stats(assets)
 
+    # Sorumlu ifşa iletişimi (well-known security.txt'ten)
+    contacts = sorted({c for a in assets
+                       for c in ((((a.get("live") or {}).get("wellknown") or {}).get("security") or {}).get("contact") or [])})
+
     # Öne çıkan sinyaller (chip)
     chips = []
     if s["api"]:    chips.append(("API tespit edildi", len(s["api"])))
     if s["docs"]:   chips.append(("Açık API dokümanı", len(s["docs"])))
     if s["panels"]: chips.append(("Açık yönetim paneli", len(s["panels"])))
     if s["cves"]:   chips.append(("Bilinen CVE (Shodan)", len(s["cves"])))
+    if contacts:    chips.append(("Sorumlu ifşa iletişimi", len(contacts)))
 
     # Otomatik anlatı
     narr = (f"<b>{esc(str(query))}</b> için <b>{s['total']}</b> varlık dışarıdan görünür "
@@ -163,6 +168,7 @@ def build_summary(data: dict, path: str, top: int = 12) -> str:
    <tbody>{rows}</tbody></table>
  </div>
  <div class="foot">
+  {"<b>Sorumlu ifşa iletişimi (security.txt):</b> " + esc(", ".join(contacts[:5])) + "<br>" if contacts else ""}
   <b>Yöntem:</b> Pasif OSINT / saldırı yüzeyi haritalaması. Skorlar yalnızca dışarıdan
   gözlemlenebilen sinyallere dayanan <b>inceleme önceliğidir; zafiyet kanıtı değildir</b>.
   Bulguları yetkili kapsamda ve sorumlu ifşa ile ele alın.

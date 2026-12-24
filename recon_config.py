@@ -74,6 +74,15 @@ DEFAULTS: dict = {
         # Wayback CDX'ten çekilecek azami kayıt (host başına)
         "cdx_limit": 20000,
     },
+    # --- Well-known dosya keşfi (opt-in, --wellknown) ----------------------
+    # Botlar için var olan standart dosyalar; yeni host/yol ve sorumlu ifşa
+    # iletişimi ortaya çıkarır. Hedefe istek atar (crawler-amaçlı dosyalar).
+    "wellknown": {
+        "paths": [
+            "/.well-known/security.txt", "/security.txt",
+            "/robots.txt", "/sitemap.xml", "/llms.txt",
+        ],
+    },
     # --- Telekoma özel: GSMA Open Gateway / CAMARA API tespiti -------------
     # Operatörlerin yayımladığı standart ağ API'leri (SIM Swap, Number
     # Verification, Device Location, QoD...). Yol/segment eşleşmesiyle tanınır.

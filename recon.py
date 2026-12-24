@@ -71,7 +71,8 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                 probe_workers: int, do_probe: bool, verbose: bool,
                 operators: list[dict] | None = None, cancel_event=None,
                 proxy: str | None = None, user_agent: str | None = None,
-                api_docs: bool = False, shodan: bool = True) -> tuple[list[dict], list[dict]]:
+                api_docs: bool = False, shodan: bool = True,
+                wellknown: bool = False) -> tuple[list[dict], list[dict]]:
     """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
     Web panel ve CLI pipeline'ı bu çekirdeği paylaşır.
     cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur.
@@ -104,7 +105,7 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
         requests.packages.urllib3.disable_warnings()
         session = make_session(retries=2, backoff=0.5, pool_size=probe_workers * 2,
                                user_agent=user_agent, proxy=proxy)
-        for res in run_concurrent(lambda h: probe_host(session, h, proxy, api_docs), hosts,
+        for res in run_concurrent(lambda h: probe_host(session, h, proxy, api_docs, wellknown), hosts,
                                   max_workers=probe_workers, desc="probe", logger=log,
                                   cancel_event=cancel_event):
             live_by_host[res["host"]] = res
@@ -166,11 +167,12 @@ def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  proxy: str | None = None, user_agent: str | None = None,
                  api_docs: bool = False, shodan: bool = True,
                  alert_slack: str | None = None, alert_webhook: str | None = None,
-                 alert_min: str | None = None, summary: bool = False) -> dict[str, str]:
+                 alert_min: str | None = None, summary: bool = False,
+                 wellknown: bool = False) -> dict[str, str]:
     report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
                                  probe_workers, do_probe, verbose, operators,
                                  proxy=proxy, user_agent=user_agent, api_docs=api_docs,
-                                 shodan=shodan)
+                                 shodan=shodan, wellknown=wellknown)
     # Uyarı/bildirim (hedef URL verildiyse): YÜKSEK/ORTA bulguları sink'e ilet
     try:
         from notify import notify_scan
@@ -367,6 +369,9 @@ def main():
                    help="Bildirim eşiği: YÜKSEK/ORTA/DÜŞÜK/BİLGİ (varsayılan config).")
     p.add_argument("--summary", action="store_true",
                    help="Yönetici özeti (yazdırılabilir HTML/PDF) üret: recon_<sorgu>_ozet.html")
+    p.add_argument("--wellknown", action="store_true",
+                   help="Well-known dosyaları çek (security.txt/robots.txt/sitemap.xml/llms.txt): "
+                        "yeni host/yol + sorumlu ifşa iletişimi.")
     add_network_args(p)
     args = p.parse_args()
 
@@ -387,13 +392,13 @@ def main():
                      args.probe_workers, not args.no_probe, args.verbose, operators=ops,
                      proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
                      alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min,
-                     summary=args.summary)
+                     summary=args.summary, wellknown=args.wellknown)
     else:
         run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose,
                      proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
                      alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min,
-                     summary=args.summary)
+                     summary=args.summary, wellknown=args.wellknown)
 
 
 if __name__ == "__main__":

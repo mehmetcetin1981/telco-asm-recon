@@ -46,7 +46,7 @@ telco-asm-report = "report:main"
 py-modules = [
     "recon", "recon_common", "recon_config", "recon_score", "recon_diff",
     "recon_fast", "auto_probe", "check_http_live", "api_discovery", "webpanel",
-    "notify", "fingerprint", "report",
+    "notify", "fingerprint", "report", "wellknown",
 ]
 
 [tool.pytest.ini_options]

@@ -27,6 +27,7 @@ gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
 - **Pasif risk skorlama** — non-prod ortam açıkta, cleartext HTTP, TLS doğrulama hatası, açık auth portalı, gölge-BT gibi sinyallerden 0–100 skor ve YÜKSEK/ORTA/DÜŞÜK önceliklendirme.
 - **Teknoloji parmak izi** (pasif) — yanıttaki `Server`/`X-Powered-By`, `<title>`, ilk gövde ve çerez adlarından çalışan yazılımları tanır (nginx/IIS/WordPress… ve özellikle **yönetim panelleri**: GLPI, Grafana, phpMyAdmin, Jenkins, Zabbix, Webmin, pfSense, Mikrotik, Odoo ERP…). Açıkta bir yönetim paneli skoru yükseltir. `--api-docs` (opt-in) ayrıca Odoo'ya özgü `/web/database/manager` (açık DB yöneticisi = ciddi) ve `/web/login` yollarını da yoklar.
 - **Shodan InternetDB zenginleştirmesi** (pasif, anahtarsız) — çözülen her IP için Shodan'ın **zaten taradığı** açık portlar, etiketler ve bilinen CVE'ler okunur (biz port taraması **yapmayız**). Açık riskli port (RDP/SMB/DB/VNC…) ve bilinen CVE skoru yükseltir. `--no-shodan` ile kapatılır.
+- **Well-known dosya keşfi** (`--wellknown`) — her canlı host için `security.txt`, `robots.txt`, `sitemap.xml`, `llms.txt` okunur; **yeni host/alt alan adları**, ilginç yollar (robots `Disallow`) ve **sorumlu ifşa iletişim noktası** (security.txt) çıkarılır. (Crawler-amaçlı dosyalar; opt-in, Tor'dan da geçer.)
 - **Yönetici özeti raporu** (`report.py` / `--summary`) — paydaşa sunulabilir, yazdırılabilir (PDF) tek sayfalık özet: risk duruşu anlatısı, KPI'lar, öne çıkan sinyaller (API/doküman/panel/CVE) ve en öncelikli bulgular. Açık temalı, baskıya uygun; tarayıcıdan "Yazdır → PDF".
 - **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard. HTML raporlarda
   bulunan host ve endpoint'ler **tıklanabilir** (yeni sekmede açılır) ve her raporun
@@ -276,6 +277,7 @@ içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.ya
 | `recon_diff.py` | İki tarama arası fark / sürekli izleme |
 | `notify.py` | Slack / webhook bildirimleri (tarama & diff) |
 | `fingerprint.py` | Teknoloji parmak izi (yönetim panelleri dahil) |
+| `wellknown.py` | Well-known dosya keşfi (security.txt/robots/sitemap/llms) |
 | `report.py` | Yönetici özeti (yazdırılabilir HTML/PDF) |
 | `webpanel.py` | Yerel web panel (stdlib `http.server`, `127.0.0.1`) |
 

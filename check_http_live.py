@@ -299,7 +299,7 @@ def classify_api(host: str, scheme_results: dict) -> dict:
 
 
 def probe_host(session: requests.Session, host: str, proxy: str | None = None,
-               api_docs: bool = False) -> dict:
+               api_docs: bool = False, wellknown: bool = False) -> dict:
     https = probe_scheme(session, "https", host)
     http = probe_scheme(session, "http", host)
     tls = grab_tls(host, proxy=proxy) if isinstance(https.get("status"), int) else None
@@ -321,8 +321,12 @@ def probe_host(session: requests.Session, host: str, proxy: str | None = None,
     if any(d.get("kind") in ("odoo", "odoo-db-manager") for d in docs) \
             and not any(t["name"] == "Odoo" for t in tech):
         tech.append({"name": "Odoo", "sensitive": True})
+    wk = {}
+    if wellknown and is_live:
+        from wellknown import scan_wellknown
+        wk = scan_wellknown(session, host, proxy)
     return {"host": host, "live": is_live, "api": api, "api_docs": docs, "tech": tech,
-            "https": https, "http": http, "tls": tls}
+            "wellknown": wk, "https": https, "http": http, "tls": tls}
 
 
 def load_hosts(json_path: str) -> list[str]:
@@ -345,6 +349,9 @@ def main():
     parser.add_argument("--api-docs", action="store_true",
                         help="AKTİF: bilinen API dokümanı yollarını (swagger/openapi/openid/graphql) "
                              "yokla. Hedefe doğrudan istek gider — YALNIZ yetkili kapsamda.")
+    parser.add_argument("--wellknown", action="store_true",
+                        help="Well-known dosyaları (security.txt/robots.txt/sitemap.xml/llms.txt) çek; "
+                             "yeni host/yol + sorumlu ifşa iletişimi çıkar.")
     parser.add_argument("-v", "--verbose", action="store_true")
     add_network_args(parser)
     args = parser.parse_args()
@@ -363,7 +370,7 @@ def main():
     hosts = load_hosts(args.json_path)
     log.info("%d API adayı HTTP/HTTPS yönünden eşzamanlı yoklanıyor (%d işçi)...", len(hosts), args.workers)
 
-    results = list(run_concurrent(lambda h: probe_host(session, h, proxy, args.api_docs), hosts,
+    results = list(run_concurrent(lambda h: probe_host(session, h, proxy, args.api_docs, args.wellknown), hosts,
                                   max_workers=args.workers, desc="probe", logger=log))
     results.sort(key=lambda r: (not r["live"], r["host"]))
 
@@ -390,9 +397,17 @@ def main():
                 tech_tag = " | [tech:" + ",".join(t["name"] for t in r["tech"][:3]) + "]"
             extra = f" | TLS: {tls.get('subject_cn','')} ({tls.get('issuer','')})" if tls else ""
             title = f' | "{r["https"].get("title") or r["http"].get("title")}"' if (r["https"].get("title") or r["http"].get("title")) else ""
-            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s%s%s%s", r["host"], str(hs), str(ht), api_tag, doc_tag, tech_tag, extra, title)
+            wk = r.get("wellknown") or {}
+            wk_tag = ""
+            if wk.get("found"):
+                wk_tag = " | [wk:" + ",".join(p.rsplit('/', 1)[-1] for p in wk["found"]) + "]"
+            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s%s%s%s%s", r["host"], str(hs), str(ht), api_tag, doc_tag, tech_tag, wk_tag, extra, title)
             for d in r.get("api_docs", []):
                 log.warning("   [DOC] %s -> %s (%s, %s)", r["host"], d["path"], d["kind"], d["status"])
+            if wk.get("security", {}).get("contact"):
+                log.info("   [security.txt] %s -> %s", r["host"], ", ".join(wk["security"]["contact"][:2]))
+            if wk.get("new_hosts"):
+                log.info("   [wk] %s -> yeni host: %s", r["host"], ", ".join(wk["new_hosts"][:5]))
         else:
             log.info("[KAPALI] %-36s | HTTPS:%-10s HTTP:%-10s", r["host"], str(hs), str(ht))
 
