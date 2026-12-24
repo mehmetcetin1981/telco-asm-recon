@@ -93,3 +93,31 @@ def test_telco_no_effect_without_api():
     # live.api yoksa telco indirimi uygulanmaz (geriye uyumluluk)
     r = score_asset(_sub(host="login.ex.com"), LIVE200)
     assert r["score"] == 35  # auth(20)+200(15), indirim YOK
+
+
+def test_weak_cors_wildcard_scored():
+    live = {**LIVE200, "api": {"verdict": "API", "cors": "*"}}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 30  # 200(15) + weak_cors(15)
+    assert any("CORS" in x and "wildcard" in x for x in r["reasons"])
+
+
+def test_specific_cors_not_scored():
+    live = {**LIVE200, "api": {"verdict": "API", "cors": "https://app.ex.com"}}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 15  # yalnız 200; belirli origin ceza değil
+
+
+def test_openid_config_informational_not_serious():
+    # OIDC discovery standart -> +25 ciddi doküman SAYILMAZ, yalnız bilgilendirme
+    live = {**LIVE200, "api_docs": [{"kind": "openid-config", "path": "/.well-known/openid-configuration"}]}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 15  # yalnız 200; openid-config +25 EKLEMEZ
+    assert any("OIDC" in x for x in r["reasons"])
+
+
+def test_openapi_still_serious():
+    # gerçek şema ifşası hâlâ ciddi (+25)
+    live = {**LIVE200, "api_docs": [{"kind": "openapi", "path": "/openapi.json"}]}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 40

@@ -177,6 +177,7 @@ DEFAULTS: dict = {
             "shodan_risky_port": 15,  # Shodan'da açık riskli port (RDP/SMB/DB/VNC...)
             "shodan_known_cve": 25,   # Shodan'da IP'ye bağlı bilinen CVE
             "sensitive_tech": 20,     # açıkta yönetim/altyapı paneli (GLPI/Grafana/phpMyAdmin...)
+            "weak_cors": 15,          # ACAO wildcard (*) — yetkisiz origin erişimi riski
         },
         # Telekoma özgü kalibrasyon: operatörde API gateway / auth portalı
         # BEKLENEN bir şeydir; tek başına yüksek risk sayılmamalı. Canlı API'nin

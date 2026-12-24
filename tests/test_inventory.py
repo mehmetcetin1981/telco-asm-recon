@@ -121,6 +121,19 @@ def test_retention_prune_events():
     assert removed == 0 and len(inventory.recent_events(c, "TR")) >= 2
 
 
+def test_wal_concurrent_read_write(tmp_path):
+    """Dosya DB'de WAL açık; bir bağlantı yazarken diğeri kilit hatasız okur."""
+    db = str(tmp_path / "t.db")
+    c1 = inventory.connect(db)
+    assert c1.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+    inventory.record_scan(c1, "TR", [_asset("a.tr")])
+    c2 = inventory.connect(db)  # ikinci eşzamanlı bağlantı
+    inventory.record_scan(c1, "TR", [_asset("a.tr"), _asset("b.tr")], grace_misses=2)
+    rows = inventory.list_assets(c2, "TR")  # c2 kilitlenmeden c1'in yazdığını görür
+    assert any(a["host"] == "b.tr" for a in rows)
+    c1.close(); c2.close()
+
+
 def test_stats_and_min_severity_filter():
     c = _conn()
     inventory.record_scan(c, "TR", [_asset("a.tr", "YÜKSEK", 80),

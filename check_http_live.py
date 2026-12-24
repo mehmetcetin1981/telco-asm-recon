@@ -273,9 +273,17 @@ def classify_api(host: str, scheme_results: dict) -> dict:
         strong = True
         reasons.append(f"API gateway: {gateway}")
 
-    if "access-control-allow-origin" in {k.lower() for k in merged_signals}:
+    acao = None
+    for k, v in merged_signals.items():
+        if k.lower() == "access-control-allow-origin":
+            acao = str(v).strip()
+            break
+    if acao is not None:
         weak = True
-        reasons.append("CORS header (ACAO) var")
+        if acao == "*":
+            reasons.append("CORS: ACAO wildcard (*) — zayıf yapılandırma")
+        else:
+            reasons.append("CORS header (ACAO) var")
 
     # Host adı anahtar kelimesi (zayıf sinyal)
     sub_part = host.split(".")[0] if "." in host else host
@@ -295,7 +303,7 @@ def classify_api(host: str, scheme_results: dict) -> dict:
         verdict, confidence = "Web", "-"
 
     return {"verdict": verdict, "confidence": confidence,
-            "gateway": gateway, "signals": reasons}
+            "gateway": gateway, "cors": acao, "signals": reasons}
 
 
 def probe_host(session: requests.Session, host: str, proxy: str | None = None,

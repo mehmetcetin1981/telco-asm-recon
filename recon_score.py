@@ -121,13 +121,22 @@ def score_asset(sub: dict, live: dict | None, shodan: dict | None = None) -> dic
 
     # Açıkta API dokümanı/şeması ya da yönetim ucu -> tüm uç haritası / ciddi ifşa.
     # "odoo" (yalnız login tespiti) ciddi sayılmaz; o Odoo'yu sensitive_tech'ten puanlar.
-    SERIOUS_DOCS = {"openapi", "swagger-ui", "openid-config", "graphql", "odoo-db-manager"}
+    # "openid-config" (OIDC discovery) STANDART/herkese açıktır -> yanlış pozitif
+    # üretmemek için CİDDİ sayılmaz; yalnız bilgilendirme olarak not düşülür.
+    SERIOUS_DOCS = {"openapi", "swagger-ui", "graphql", "odoo-db-manager"}
     docs = live.get("api_docs") or []
     serious = [d for d in docs if d.get("kind") in SERIOUS_DOCS]
     if serious:
         score += W.get("api_doc_exposed", 25)
         kinds = ", ".join(sorted({d.get("kind", "") for d in serious}))
         reasons.append(f"açıkta API dokümanı/yönetim ucu ({kinds})")
+    if any(d.get("kind") == "openid-config" for d in docs):
+        reasons.append("OIDC discovery ucu (standart/beklenen — bilgilendirme)")
+
+    # Zayıf CORS: ACAO wildcard (*) — kimlik bilgisiyle birleşince yetkisiz erişim riski
+    if (live.get("api") or {}).get("cors") == "*":
+        score += W.get("weak_cors", 15)
+        reasons.append("CORS ACAO wildcard (*) — zayıf yapılandırma")
 
     # Açıkta yönetim/altyapı paneli (teknoloji parmak izi)
     sens_tech = [t.get("name") for t in (live.get("tech") or []) if t.get("sensitive")]

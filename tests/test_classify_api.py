@@ -30,6 +30,20 @@ def test_cors_only_is_maybe():
     assert r["verdict"] == "API" and r["confidence"] == "olası"
 
 
+def test_cors_wildcard_captured():
+    r = classify_api("cdn.ex.com", {"https": _scheme(
+        signals={"access-control-allow-origin": "*"}), "http": {}})
+    assert r["cors"] == "*"
+    assert any("wildcard" in s for s in r["signals"])
+
+
+def test_cors_specific_not_wildcard():
+    r = classify_api("cdn.ex.com", {"https": _scheme(
+        signals={"access-control-allow-origin": "https://app.ex.com"}), "http": {}})
+    assert r["cors"] == "https://app.ex.com"
+    assert not any("wildcard" in s for s in r["signals"])
+
+
 def test_host_keyword_is_maybe():
     r = classify_api("portal.ex.com", {"https": _scheme(body="<!doctype html><html>"), "http": {}})
     assert r["verdict"] == "API" and r["confidence"] == "olası"

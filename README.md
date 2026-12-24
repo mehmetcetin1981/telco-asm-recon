@@ -344,6 +344,12 @@ skoru düşürür. Shodan InternetDB'den gelen açık port/CVE bilgisi de **pasi
 (Shodan'ın geçmiş taraması); bizim tarafımızdan port taraması yapılmaz ve bu
 veri anlık doğrulanmış değildir.
 
+**Gürültü vs. gerçek yanlış yapılandırma ayrımı (telco kalibrasyonu):**
+- **CORS ACAO wildcard (`*`)** → zayıf yapılandırma olarak puanlanır (`weak_cors`); belirli origin ceza değildir.
+- **OIDC discovery** (`/.well-known/openid-configuration`) herkese açık **standarttır** → ciddi doküman sayılmaz, yalnız *bilgilendirme* notu düşülür (yanlış pozitif önleme). Gerçek **OpenAPI/Swagger/GraphQL** şema ifşası hâlâ ciddidir (+25).
+- **Gateway/auth portalı** (APIM/Apigee/Kong) ve **API 401/403** → operatörde beklenen / doğru duruş; `score.telco` skoru düşürür.
+- `developer.*`/`apiportal.*` host'ları ve arşivdeki CAMARA yolları → **inceleme adayı** (düşük güven), gerçek kanıt değil.
+
 ## Test & CI
 
 Saf mantık (skorlama, API sınıflandırma, doküman tespiti, CAMARA, config
