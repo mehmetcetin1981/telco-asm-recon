@@ -19,12 +19,14 @@ import logging
 import re
 import threading
 import uuid
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from auto_probe import ReconEngine
 from recon import _write_csv, _write_dashboard, _write_json, build_slim_assets, scan_assets
+from recon_common import GENERIC_UA, make_session, resolve_proxy, verify_anonymity
 
 JOBS: dict[str, dict] = {}
 _SCAN_LOCK = threading.Lock()
@@ -57,17 +59,39 @@ def _run_job(job_id: str, params: dict):
     max_subs = int(params.get("max_subs", 300))
     probe = bool(params.get("probe", True))
     api_docs = bool(params.get("api_docs", False))
+    wellknown = bool(params.get("wellknown", False))
+    shodan = bool(params.get("shodan", True))
+    tor = bool(params.get("tor", False))
+    proxy = resolve_proxy((params.get("proxy") or "").strip() or None, tor=tor)
+    user_agent = GENERIC_UA if proxy else None  # anonim modda jenerik tarayıcı UA
     cancel = job["cancel"]
+    log = logging.getLogger("recon")
 
     with _SCAN_LOCK:
         _CURRENT["log"] = job["log"]
         try:
             job["status"] = "running"
+            # Anonimlik: proxy/tor verildiyse tarama ÖNCESİ gerçekten oradan
+            # çıkıldığını doğrula (fail-closed) — IsTor=false ise gerçek IP sızmasın.
+            if proxy:
+                log.info("[*] Anonimlik doğrulanıyor (%s)...", proxy)
+                sess = make_session(user_agent=user_agent, proxy=proxy)
+                ok, exit_ip = verify_anonymity(sess, log)
+                if not ok:
+                    job["log"].append(
+                        "[x] Anonimlik DOĞRULANAMADI — Tor/proxy çalışmıyor olabilir "
+                        "(Tor 127.0.0.1:9050). Gerçek IP sızmasın diye tarama İPTAL edildi.")
+                    job["status"] = "error"
+                    job["error"] = "anonimlik doğrulanamadı"
+                    return
+                log.info("[+] Anonim çıkış IP: %s", exit_ip or "?")
             report, scored = scan_assets(label, max_ops=10, max_subs=max_subs,
                                          dns_workers=40, probe_workers=30,
                                          do_probe=probe, verbose=False,
                                          operators=operators, cancel_event=cancel,
-                                         api_docs=api_docs)
+                                         api_docs=api_docs, wellknown=wellknown,
+                                         shodan=shodan, proxy=proxy,
+                                         user_agent=user_agent)
             assets = build_slim_assets(report, scored)
             counts = {
                 "total": len(assets),
@@ -129,6 +153,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "iş bulunamadı"}, 404)
             return self._json({"status": job["status"], "log": job["log"],
                                "result": job.get("result"), "error": job.get("error")})
+        if u.path == "/api/files":
+            # Diskteki tüm geçmiş tarama çıktıları (recon_*.{json,csv,html})
+            cwd = Path.cwd()
+            items = []
+            for p in sorted(cwd.glob("recon_*"), key=lambda x: x.stat().st_mtime, reverse=True):
+                if not (p.is_file() and FILE_RE.match(p.name)):
+                    continue
+                st = p.stat()
+                items.append({"name": p.name, "ext": p.suffix.lstrip("."),
+                              "size": st.st_size,
+                              "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")})
+            return self._json({"files": items})
         if u.path == "/api/file":
             name = parse_qs(u.query).get("name", [""])[0]
             if not FILE_RE.match(name) or not Path(name).is_file():
@@ -324,6 +360,7 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
  .ab-sure{color:var(--ok);background:rgba(52,211,153,.13)} .ab-maybe{color:#fde047;background:rgba(250,204,21,.12)}
  .ab-web{color:var(--mut);background:rgba(255,255,255,.05)} .ab-doc{color:var(--indigo3);background:rgba(61,99,179,.18)}
  .ab-tech{color:#d8b4fe;background:rgba(192,132,252,.15)}
+ .ab-wk{color:#7dd3fc;background:rgba(56,189,248,.14)}
  .st{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#aeb6c7;white-space:nowrap}
  .reasons{color:#aeb6c7;font-size:12px}
  .empty{padding:40px;text-align:center;color:var(--mut)}
@@ -339,6 +376,7 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
   <div class="tabs">
     <button class="tab active" data-tab="kesif" onclick="setTab('kesif')">Keşif</button>
     <button class="tab" data-tab="sonuc" onclick="setTab('sonuc')">Sonuçlar <span class="badge" id="tabCount" style="display:none">0</span></button>
+    <button class="tab" data-tab="gecmis" onclick="setTab('gecmis')">Geçmiş <span class="badge" id="histCount" style="display:none">0</span></button>
   </div>
   <span class="status"><span class="d"></span> 127.0.0.1 · yalnız yerel</span>
 </div>
@@ -354,7 +392,10 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
     <button id="btnOps">Operatörleri getir</button>
     <div><label class="lbl">Subdomain limiti</label><input type="number" id="maxSubs" value="300" style="width:120px"></div>
     <label class="check"><input type="checkbox" id="probe" checked> HTTP canlılık + TLS</label>
+    <label class="check"><input type="checkbox" id="shodan" checked> Shodan zenginleştirme <span class="mut">(pasif)</span></label>
     <label class="check"><input type="checkbox" id="apiDocs"> API dokümanı kontrolü <span class="mut">(aktif)</span></label>
+    <label class="check"><input type="checkbox" id="wellknown"> Well-known dosya keşfi <span class="mut">(aktif)</span></label>
+    <label class="check"><input type="checkbox" id="tor"> Tor üzerinden <span class="mut">(anonim)</span></label>
    </div>
    <div id="opsWrap" style="display:none">
     <div class="row" style="margin-top:14px">
@@ -367,8 +408,11 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
    </div>
    <div class="warn base" id="warnBase">⚠ Bu araç yalnız keşif yapar (exploit/DoS yok). Yalnızca sahibi olduğunuz
     ya da yazılı pentest kapsamındaki varlıklarda çalıştırın; bulguları sorumlu ifşa ile iletin.</div>
-   <div class="warn hot" id="warnActive" style="display:none">🔴 <b>Aktif mod:</b> “API dokümanı kontrolü”
-    açık — canlı host’lara doğrudan GET atılır. Yalnız <b>yetkili kapsamda</b> kullanın.</div>
+   <div class="warn hot" id="warnActive" style="display:none">🔴 <b>Aktif mod:</b> “API dokümanı kontrolü” ya da
+    “Well-known” açık — canlı host’lara doğrudan GET atılır. Yalnız <b>yetkili kapsamda</b> kullanın.</div>
+   <div class="warn base" id="warnTor" style="display:none">🧅 <b>Tor:</b> Tüm trafik Tor üzerinden (uzak DNS + DoH,
+    sızıntısız). <b>Tor’un 127.0.0.1:9050’de çalışması gerekir.</b> Tarama öncesi anonimlik doğrulanır;
+    doğrulanamazsa tarama güvenlik için iptal edilir.</div>
   </div>
 
   <div class="card" id="runPanel" style="display:none">
@@ -400,6 +444,23 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
     <tbody></tbody></table></div>
   </div>
  </section>
+
+ <section id="tab-gecmis" style="display:none">
+  <div class="card">
+   <div class="chead"><span class="ix">⏱</span><h2>Geçmiş taramalar</h2>
+     <span class="sub">Bu makinedeki tüm tarama çıktıları (recon_*). İndir veya diskten sil.</span></div>
+   <div class="toolbar">
+    <button class="sec sm" id="histRefresh">↻ Yenile</button>
+    <input id="histQ" type="search" placeholder="Ara: dosya adı…" style="min-width:200px">
+    <span class="cnt" id="histCnt"></span>
+    <button class="danger sm" id="histDelAll" style="color:#fff">Tümünü sil</button>
+   </div>
+   <div class="tablewrap"><table id="histTbl">
+    <thead><tr><th>Dosya</th><th style="width:70px">Tür</th><th style="width:90px">Boyut</th>
+      <th style="width:140px">Tarih</th><th style="width:150px">İşlem</th></tr></thead>
+    <tbody></tbody></table></div>
+  </div>
+ </section>
 </main>
 <footer>telco-asm-recon · yalnız yetkili hedeflerde kullanın · çıktılar yalnızca bu makinede saklanır</footer>
 
@@ -412,9 +473,13 @@ function setTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
   $('#tab-kesif').style.display = name==='kesif'?'':'none';
   $('#tab-sonuc').style.display = name==='sonuc'?'':'none';
+  $('#tab-gecmis').style.display = name==='gecmis'?'':'none';
+  if(name==='gecmis') loadHistory();
 }
 
-$('#apiDocs').onchange=()=>{ $('#warnActive').style.display=$('#apiDocs').checked?'flex':'none'; };
+function upActive(){ $('#warnActive').style.display=($('#apiDocs').checked||$('#wellknown').checked)?'flex':'none'; }
+$('#apiDocs').onchange=upActive; $('#wellknown').onchange=upActive;
+$('#tor').onchange=()=>{ $('#warnTor').style.display=$('#tor').checked?'flex':'none'; };
 
 $('#btnOps').onclick=async()=>{
   const c=$('#country').value.trim(); if(!c)return;
@@ -446,7 +511,8 @@ $('#btnScan').onclick=async()=>{
   setTab('kesif'); $('#runPanel').style.display='block';
   $('#log').textContent=''; setStatus('queued');
   const body={operators:chosen,label:$('#country').value.trim()||'tarama',
-    max_subs:+$('#maxSubs').value||300, probe:$('#probe').checked, api_docs:$('#apiDocs').checked};
+    max_subs:+$('#maxSubs').value||300, probe:$('#probe').checked, api_docs:$('#apiDocs').checked,
+    wellknown:$('#wellknown').checked, shodan:$('#shodan').checked, tor:$('#tor').checked};
   const r=await fetch('/api/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const d=await r.json();
   if(d.error){ setStatus('error','Hata: '+d.error); $('#btnScan').disabled=false; return; }
@@ -492,6 +558,13 @@ function apiBadge(L){
   (L&&L.tech||[]).filter(t=>t.sensitive).slice(0,2).forEach(t=>{
     html+=`<span class="apibadge ab-tech">${esc(t.name)}</span>`;
   });
+  const wk=L&&L.wellknown;
+  if(wk&&(Object.keys(wk.found||{}).length)){
+    const bits=[];
+    if((wk.new_hosts||[]).length) bits.push((wk.new_hosts.length)+' yeni host');
+    if((wk.security||{}).contact) bits.push('ifşa iletişimi');
+    html+=`<span class="apibadge ab-wk" title="${esc(Object.keys(wk.found).join(', ')+(bits.length?' — '+bits.join(', '):''))}">WK${bits.length?' · '+bits.join(' · '):''}</span>`;
+  }
   return html;
 }
 
@@ -562,6 +635,52 @@ function applyFilters(){
 ['#q','#fsev','#fcls','#fapi','#flive'].forEach(s=>{
   const el=$(s); el&&el.addEventListener('input',applyFilters);
 });
+
+// --- Geçmiş taramalar -------------------------------------------------------
+let HIST=[];
+const fmtSize=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';
+async function loadHistory(){
+  try{
+    const r=await fetch('/api/files'); const d=await r.json(); HIST=d.files||[];
+  }catch(e){ HIST=[]; }
+  renderHistory();
+  const b=$('#histCount'); b.textContent=HIST.length; b.style.display=HIST.length?'inline-block':'none';
+}
+function renderHistory(){
+  const q=$('#histQ').value.trim().toLowerCase();
+  const rows=HIST.filter(f=>!q||f.name.toLowerCase().indexOf(q)>=0);
+  const tb=$('#histTbl tbody'); tb.innerHTML='';
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="5"><div class="empty">Kayıtlı çıktı yok.</div></td></tr>'; }
+  rows.forEach(f=>{
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td class="host"><a href="/api/file?name=${encodeURIComponent(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a></td>
+      <td class="st">${esc((f.ext||'').toUpperCase())}</td>
+      <td class="st">${esc(fmtSize(f.size||0))}</td>
+      <td class="st">${esc(f.mtime||'')}</td>
+      <td><button class="danger sm" style="color:#fff" data-del="${esc(f.name)}">Sil</button></td>`;
+    tb.appendChild(tr);
+  });
+  tb.querySelectorAll('button[data-del]').forEach(btn=>{
+    btn.onclick=async()=>{
+      const name=btn.getAttribute('data-del');
+      if(!confirm('Diskten silinsin mi?\n'+name))return;
+      btn.disabled=true;
+      await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({names:[name]})});
+      loadHistory();
+    };
+  });
+  $('#histCnt').textContent=rows.length+' / '+HIST.length+' dosya';
+}
+$('#histRefresh').onclick=loadHistory;
+$('#histQ').addEventListener('input',renderHistory);
+$('#histDelAll').onclick=async()=>{
+  if(!HIST.length){alert('Silinecek dosya yok');return;}
+  if(!confirm('TÜM tarama çıktıları ('+HIST.length+' dosya) diskten silinsin mi?'))return;
+  $('#histDelAll').disabled=true; $('#histDelAll').textContent='Siliniyor…';
+  await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({names:HIST.map(f=>f.name)})});
+  $('#histDelAll').disabled=false; $('#histDelAll').textContent='Tümünü sil';
+  loadHistory();
+};
 </script></body></html>"""
 
 
