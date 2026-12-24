@@ -25,6 +25,7 @@ gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
 - **ASN sınıflandırma** — her varlık `ANA-ASN` / `GRUP-ASN` / `DIŞ-CDN` olarak etiketlenir (grup ASN'leri `--related-asns` ile verilir).
 - **Eşzamanlı canlılık + TLS** — HTTP/HTTPS durum kodu, `Server`, sayfa başlığı, sertifika (CN, issuer, bitiş, doğrulama hatası).
 - **Pasif risk skorlama** — non-prod ortam açıkta, cleartext HTTP, TLS doğrulama hatası, açık auth portalı, gölge-BT gibi sinyallerden 0–100 skor ve YÜKSEK/ORTA/DÜŞÜK önceliklendirme.
+- **Teknoloji parmak izi** (pasif) — yanıttaki `Server`/`X-Powered-By`, `<title>`, ilk gövde ve çerez adlarından çalışan yazılımları tanır (nginx/IIS/WordPress… ve özellikle **yönetim panelleri**: GLPI, Grafana, phpMyAdmin, Jenkins, Zabbix, Webmin, pfSense, Mikrotik…). Açıkta bir yönetim paneli skoru yükseltir.
 - **Shodan InternetDB zenginleştirmesi** (pasif, anahtarsız) — çözülen her IP için Shodan'ın **zaten taradığı** açık portlar, etiketler ve bilinen CVE'ler okunur (biz port taraması **yapmayız**). Açık riskli port (RDP/SMB/DB/VNC…) ve bilinen CVE skoru yükseltir. `--no-shodan` ile kapatılır.
 - **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard. HTML raporlarda
   bulunan host ve endpoint'ler **tıklanabilir** (yeni sekmede açılır) ve her raporun

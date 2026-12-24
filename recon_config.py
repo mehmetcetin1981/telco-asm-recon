@@ -145,6 +145,7 @@ DEFAULTS: dict = {
             "api_doc_exposed": 25,   # açıkta OpenAPI/Swagger/OpenID dokümanı (tüm uç haritası)
             "shodan_risky_port": 15,  # Shodan'da açık riskli port (RDP/SMB/DB/VNC...)
             "shodan_known_cve": 25,   # Shodan'da IP'ye bağlı bilinen CVE
+            "sensitive_tech": 20,     # açıkta yönetim/altyapı paneli (GLPI/Grafana/phpMyAdmin...)
         },
         # (eşik, etiket, css) — büyükten küçüğe
         "bands": [[70, "YÜKSEK", "high"], [40, "ORTA", "med"], [15, "DÜŞÜK", "low"], [0, "BİLGİ", "info"]],

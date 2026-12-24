@@ -125,6 +125,12 @@ def score_asset(sub: dict, live: dict | None, shodan: dict | None = None) -> dic
         kinds = ", ".join(sorted({d.get("kind", "") for d in docs}))
         reasons.append(f"açıkta API dokümanı ({kinds})")
 
+    # Açıkta yönetim/altyapı paneli (teknoloji parmak izi)
+    sens_tech = [t.get("name") for t in (live.get("tech") or []) if t.get("sensitive")]
+    if sens_tech:
+        score += W.get("sensitive_tech", 20)
+        reasons.append(f"açıkta yönetim/altyapı paneli: {', '.join(sens_tech)}")
+
     # Ana ASN dışında (gölge BT / yanlış konumlanmış varlık sinyali)
     if sub.get("resolved_ips") and not sub.get("in_primary_asn") and not sub.get("in_related_asn"):
         score += W["shadow_it"]

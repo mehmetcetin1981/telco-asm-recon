@@ -24,6 +24,7 @@ import requests
 from recon_common import (add_network_args, connect_socket, make_session,
                            resolve_network, run_concurrent, setup_logging)
 from recon_config import CONFIG
+from fingerprint import detect_tech
 
 TIMEOUT = 6
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
@@ -59,7 +60,7 @@ _HTML_BODY_RE = re.compile(r"<!doctype html|<html[\s>]", re.I)
 # Yanıttan toplanan, sınıflandırmada kullanılan ilgi çekici header'lar
 _SIGNAL_HEADERS = (
     "content-type", "www-authenticate", "access-control-allow-origin",
-    "server", "via",
+    "server", "via", "x-powered-by", "set-cookie", "x-generator", "x-jenkins",
 )
 
 # --- API dokümanı ifşa kontrolü (AKTİF, opt-in) --------------------------- #
@@ -295,11 +296,18 @@ def probe_host(session: requests.Session, host: str, proxy: str | None = None,
     is_live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
     api = classify_api(host, {"https": https, "http": http}) if is_live else {
         "verdict": "-", "confidence": "-", "gateway": None, "signals": []}
+    # Teknoloji parmak izi (gövde örneği henüz dururken) — canlı tarafı kullan
+    tech = []
+    if is_live:
+        pri = https if isinstance(https.get("status"), int) else http
+        sig = pri.get("signals", {})
+        tech = detect_tech(sig, pri.get("title", ""), pri.get("body_sample", ""),
+                           sig.get("set-cookie", ""))
     # Gövde örneği yalnız sınıflandırma içindi; çıktıya yazma (boyut/gizlilik)
     for r in (https, http):
         r.pop("body_sample", None)
     docs = probe_api_docs(session, host, proxy) if (api_docs and is_live) else []
-    return {"host": host, "live": is_live, "api": api, "api_docs": docs,
+    return {"host": host, "live": is_live, "api": api, "api_docs": docs, "tech": tech,
             "https": https, "http": http, "tls": tls}
 
 
@@ -363,9 +371,12 @@ def main():
             if r.get("api_docs"):
                 doc_hosts += 1
                 doc_tag = " | [DOC:" + ",".join(sorted({d["kind"] for d in r["api_docs"]})) + "]"
+            tech_tag = ""
+            if r.get("tech"):
+                tech_tag = " | [tech:" + ",".join(t["name"] for t in r["tech"][:3]) + "]"
             extra = f" | TLS: {tls.get('subject_cn','')} ({tls.get('issuer','')})" if tls else ""
             title = f' | "{r["https"].get("title") or r["http"].get("title")}"' if (r["https"].get("title") or r["http"].get("title")) else ""
-            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s%s%s", r["host"], str(hs), str(ht), api_tag, doc_tag, extra, title)
+            log.info("[CANLI] %-38s | HTTPS:%-10s HTTP:%-10s%s%s%s%s%s", r["host"], str(hs), str(ht), api_tag, doc_tag, tech_tag, extra, title)
             for d in r.get("api_docs", []):
                 log.warning("   [DOC] %s -> %s (%s, %s)", r["host"], d["path"], d["kind"], d["status"])
         else:
@@ -382,17 +393,18 @@ def main():
     with open(out_csv, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["host", "live", "api_verdict", "api_confidence", "api_gateway", "api_signals",
-                    "api_docs",
+                    "api_docs", "tech",
                     "https_status", "http_status", "server", "content_type", "title",
                     "final_url", "tls_cn", "tls_issuer", "tls_not_after", "tls_verify_error"])
         for r in results:
             tls = r["tls"] or {}
             api = r.get("api") or {}
             docs = " | ".join(f'{d["kind"]}:{d["path"]}' for d in r.get("api_docs", []))
+            tech = ", ".join(t["name"] for t in r.get("tech", []))
             w.writerow([r["host"], "evet" if r["live"] else "hayır",
                         api.get("verdict", ""), api.get("confidence", ""), api.get("gateway") or "",
                         " | ".join(api.get("signals", [])),
-                        docs,
+                        docs, tech,
                         r["https"].get("status"), r["http"].get("status"),
                         r["https"].get("server") or r["http"].get("server", ""),
                         r["https"].get("content_type") or r["http"].get("content_type", ""),
