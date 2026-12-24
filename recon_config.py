@@ -80,6 +80,11 @@ DEFAULTS: dict = {
     "monitor": {
         "db": "asm_inventory.db",
         "interval_seconds": 86400,  # 24 saat
+        # Churn önleme: bir host ardışık kaç tur görülmezse "kayboldu" sayılsın.
+        # Pasif kaynak kesintileri (crt.sh timeout, anubis 403) sahte alarm üretmesin.
+        "churn_grace_misses": 2,
+        # Değişiklik günlüğü (events) için saklama süresi (gün). 0 = sınırsız.
+        "retention_days": 0,
     },
     # --- Well-known dosya keşfi (opt-in, --wellknown) ----------------------
     # Botlar için var olan standart dosyalar; yeni host/yol ve sorumlu ifşa

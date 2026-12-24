@@ -34,8 +34,9 @@ def test_first_scan_all_new():
 def test_escalation_new_and_removed():
     c = _conn()
     inventory.record_scan(c, "TR", [_asset("a.tr", "DÜŞÜK", 20), _asset("b.tr", "ORTA", 45)])
-    # a yükseldi, c yeni geldi, b kayboldu
-    r = inventory.record_scan(c, "TR", [_asset("a.tr", "YÜKSEK", 80), _asset("c.tr", "ORTA", 50)])
+    # a yükseldi, c yeni geldi, b kayboldu (grace=1 -> anında kayıp)
+    r = inventory.record_scan(c, "TR", [_asset("a.tr", "YÜKSEK", 80), _asset("c.tr", "ORTA", 50)],
+                              grace_misses=1)
     d = r["diff"]
     assert d["counts"]["added"] == 1          # c.tr
     assert d["counts"]["escalated"] == 1      # a.tr DÜŞÜK->YÜKSEK
@@ -78,6 +79,46 @@ def test_label_isolation():
     assert r["diff"]["counts"]["added"] == 1  # yalnız y.fr
     assert inventory.stats(c, "TR")["present"] == 1
     assert inventory.stats(c, "FR")["present"] == 2
+
+
+def test_grace_period_flapping_not_new():
+    """Kaynak kesintisi: host 1 tur kaybolur (stale), geri gelince YENİ sayılmaz."""
+    c = _conn()
+    inventory.record_scan(c, "TR", [_asset("a.tr"), _asset("b.tr")], grace_misses=2)
+    # Tur2: b kaybolur ama grace=2 -> henüz 'gone' değil, 'stale'
+    r2 = inventory.record_scan(c, "TR", [_asset("a.tr")], grace_misses=2)
+    assert r2["diff"]["counts"]["removed"] == 0
+    brow = [a for a in inventory.list_assets(c, "TR", present_only=False) if a["host"] == "b.tr"][0]
+    assert brow["status"] == "stale" and brow["present"] == 1
+    # Tur3: b geri gelir -> churn önleme sayesinde "new" DEĞİL (stale old'da vardı)
+    r3 = inventory.record_scan(c, "TR", [_asset("a.tr"), _asset("b.tr")], grace_misses=2)
+    assert r3["diff"]["counts"]["added"] == 0
+    brow = [a for a in inventory.list_assets(c, "TR") if a["host"] == "b.tr"][0]
+    assert brow["status"] == "active" and brow["miss_count"] == 0
+
+
+def test_grace_period_gone_after_threshold():
+    """Ardışık grace_misses tur görülmezse 'gone' + removed olayı."""
+    c = _conn()
+    inventory.record_scan(c, "TR", [_asset("a.tr"), _asset("b.tr")], grace_misses=2)
+    r2 = inventory.record_scan(c, "TR", [_asset("a.tr")], grace_misses=2)  # b miss=1 stale
+    assert r2["diff"]["counts"]["removed"] == 0
+    r3 = inventory.record_scan(c, "TR", [_asset("a.tr")], grace_misses=2)  # b miss=2 gone
+    assert r3["diff"]["counts"]["removed"] == 1
+    assert r3["diff"]["removed"][0]["host"] == "b.tr"
+    present = {a["host"] for a in inventory.list_assets(c, "TR", present_only=True)}
+    assert present == {"a.tr"}
+    assert "removed" in {e["type"] for e in inventory.recent_events(c, "TR")}
+
+
+def test_retention_prune_events():
+    c = _conn()
+    inventory.record_scan(c, "TR", [_asset("a.tr"), _asset("b.tr")])
+    assert len(inventory.recent_events(c, "TR")) >= 2
+    # 0 gün -> tüm geçmiş olaylar silinir (hepsi "şimdiden" eski sayılır değil;
+    # prune_events gelecekteki kesim: days=0 hiçbirini silmemeli -> sınırsız)
+    removed = inventory.prune_events(c, days=0)
+    assert removed == 0 and len(inventory.recent_events(c, "TR")) >= 2
 
 
 def test_stats_and_min_severity_filter():

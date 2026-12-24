@@ -117,9 +117,13 @@ def _is_live(a: dict) -> bool:
 
 
 def _prev_assets(conn: sqlite3.Connection, label: str) -> dict[str, dict]:
-    """Bu label için DEPODAKI mevcut varlık durumu (yeni tarama uygulanmadan önce)."""
+    """
+    Diff için "önceki durum": henüz KAYBOLMUŞ (gone) sayılmayan varlıklar
+    (active + stale). Böylece geçici kaynak kesintisiyle 'stale' olan bir host
+    tekrar görülünce YANLIŞLIKLA "yeni" sayılmaz (churn önleme).
+    """
     rows = conn.execute(
-        "SELECT host, data FROM assets WHERE label=? AND present=1", (label,)
+        "SELECT host, data FROM assets WHERE label=? AND status != 'gone'", (label,)
     ).fetchall()
     out: dict[str, dict] = {}
     for r in rows:
@@ -130,18 +134,32 @@ def _prev_assets(conn: sqlite3.Connection, label: str) -> dict[str, dict]:
     return out
 
 
+def _grace_misses(explicit: int | None) -> int:
+    if explicit is not None:
+        return max(1, int(explicit))
+    from recon_config import CONFIG
+    return max(1, int(CONFIG.get("monitor", {}).get("churn_grace_misses", 2)))
+
+
 def record_scan(conn: sqlite3.Connection, label: str, slim_assets: list[dict],
-                params: dict | None = None) -> dict:
+                params: dict | None = None, grace_misses: int | None = None) -> dict:
     """
     Yeni bir taramayı envantere işler ve önceki duruma göre diff döndürür.
 
-    Döner: {"scan_id": int, "diff": <recon_diff.diff çıktısı>}
-    diff, notify_diff(...) ile doğrudan kullanılabilir (aynı şekil).
+    Churn önleme (grace period): bir turda görülmeyen host hemen "kayboldu"
+    sayılmaz; ardışık `grace_misses` tur (varsayılan config monitor.churn_grace_misses=2)
+    görülmezse 'gone' olur ve `removed` olayı yazılır. Arada 'stale' kalır
+    (present=1, hâlâ listelenir). Böylece pasif kaynak kesintileri sahte
+    "kaybolan/yeniden-yeni" alarmı üretmez.
+
+    Döner: {"scan_id": int, "diff": <recon_diff.diff çıktısı; removed = gerçekten
+    'gone' olanlar>}. diff, notify_diff(...) ile aynı şekilde kullanılır.
     """
     ts = _now()
+    thr = _grace_misses(grace_misses)
     old = _prev_assets(conn, label)
     new = {a["host"]: a for a in slim_assets if a.get("host")}
-    d = diff(old, new)
+    d = diff(old, new)  # added/escalated/newly_live/new_tls_err doğru; removed = aday
 
     total = len(new)
     high = sum(1 for a in new.values() if _sev(a) == "YÜKSEK")
@@ -156,8 +174,7 @@ def record_scan(conn: sqlite3.Connection, label: str, slim_assets: list[dict],
     )
     scan_id = cur.lastrowid
 
-    # Varlıkları upsert et; önce hepsini "yok" işaretle, görülenleri geri aç.
-    conn.execute("UPDATE assets SET present=0 WHERE label=?", (label,))
+    # Görülen host'lar: active, miss_count sıfır, present=1.
     for host, a in new.items():
         sev, sc, live = _sev(a), _score(a), 1 if _is_live(a) else 0
         data = json.dumps(a, ensure_ascii=False)
@@ -167,19 +184,34 @@ def record_scan(conn: sqlite3.Connection, label: str, slim_assets: list[dict],
         if row:
             conn.execute(
                 "UPDATE assets SET operator=?, asn=?, classification=?, severity=?, "
-                "score=?, live=?, last_seen=?, last_scan_id=?, present=1, data=? "
-                "WHERE label=? AND host=?",
+                "score=?, live=?, last_seen=?, last_scan_id=?, present=1, "
+                "miss_count=0, status='active', data=? WHERE label=? AND host=?",
                 (a.get("operator"), str(a.get("asn") or ""), a.get("classification"),
                  sev, sc, live, ts, scan_id, data, label, host),
             )
         else:
             conn.execute(
                 "INSERT INTO assets (label, host, operator, asn, classification, severity, "
-                "score, live, first_seen, last_seen, last_scan_id, present, data) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)",
+                "score, live, first_seen, last_seen, last_scan_id, present, "
+                "miss_count, status, data) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,1,0,'active',?)",
                 (label, host, a.get("operator"), str(a.get("asn") or ""),
                  a.get("classification"), sev, sc, live, ts, ts, scan_id, data),
             )
+
+    # Görülmeyen (eski) host'lar: grace sayacı. Eşiği geçerse 'gone'.
+    truly_gone: list[dict] = []
+    for host in set(old) - set(new):
+        r = conn.execute("SELECT miss_count FROM assets WHERE label=? AND host=?",
+                         (label, host)).fetchone()
+        miss = (r["miss_count"] if r else 0) + 1
+        if miss >= thr:
+            conn.execute("UPDATE assets SET present=0, miss_count=?, status='gone' "
+                         "WHERE label=? AND host=?", (miss, label, host))
+            truly_gone.append(old.get(host, {"host": host}))
+        else:
+            conn.execute("UPDATE assets SET present=1, miss_count=?, status='stale' "
+                         "WHERE label=? AND host=?", (miss, label, host))
 
     # Değişiklik günlüğü (kalıcı)
     def _ev(host: str, typ: str, detail: str = ""):
@@ -196,8 +228,12 @@ def record_scan(conn: sqlite3.Connection, label: str, slim_assets: list[dict],
         _ev(a.get("host", "?"), "newly_live", "")
     for e in d["new_tls_err"]:
         _ev(e["host"], "new_tls_err", (e.get("error") or "")[:120])
-    for a in d["removed"]:
-        _ev(a.get("host", "?"), "removed", "")
+    for a in truly_gone:
+        _ev(a.get("host", "?"), "removed", f"{thr} tur görülmedi")
+
+    # diff.removed'ı gerçek 'gone' listesiyle değiştir (grace sonrası).
+    d["removed"] = truly_gone
+    d["counts"]["removed"] = len(truly_gone)
 
     conn.commit()
     return {"scan_id": scan_id, "diff": d}
@@ -220,7 +256,7 @@ def list_assets(conn: sqlite3.Connection, label: str | None = None,
                 present_only: bool = True, min_severity: str | None = None,
                 limit: int = 1000) -> list[dict]:
     q = "SELECT label,host,operator,asn,classification,severity,score,live," \
-        "first_seen,last_seen,present FROM assets"
+        "first_seen,last_seen,present,status,miss_count FROM assets"
     conds, args = [], []
     if label:
         conds.append("label=?"); args.append(label)
@@ -248,6 +284,21 @@ def recent_events(conn: sqlite3.Connection, label: str | None = None,
         q += " WHERE " + " AND ".join(conds)
     q += " ORDER BY id DESC LIMIT ?"
     return [dict(r) for r in conn.execute(q, (*args, limit)).fetchall()]
+
+
+def prune_events(conn: sqlite3.Connection, days: int = 0) -> int:
+    """
+    `days`'ten eski değişiklik olaylarını siler (retention). 0 = sınırsız (silme yok).
+    Silinen satır sayısını döndürür. Varlık kaydı (assets) KORUNUR — yalnız olay
+    günlüğü (events) budanır.
+    """
+    if not days or days <= 0:
+        return 0
+    from datetime import timedelta
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
+    conn.commit()
+    return cur.rowcount
 
 
 def stats(conn: sqlite3.Connection, label: str | None = None) -> dict:
