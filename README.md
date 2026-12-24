@@ -27,6 +27,7 @@ gözlemlenebilen sinyallerden **inceleme önceliği** skoru üretir.
 - **Pasif risk skorlama** — non-prod ortam açıkta, cleartext HTTP, TLS doğrulama hatası, açık auth portalı, gölge-BT gibi sinyallerden 0–100 skor ve YÜKSEK/ORTA/DÜŞÜK önceliklendirme.
 - **Teknoloji parmak izi** (pasif) — yanıttaki `Server`/`X-Powered-By`, `<title>`, ilk gövde ve çerez adlarından çalışan yazılımları tanır (nginx/IIS/WordPress… ve özellikle **yönetim panelleri**: GLPI, Grafana, phpMyAdmin, Jenkins, Zabbix, Webmin, pfSense, Mikrotik…). Açıkta bir yönetim paneli skoru yükseltir.
 - **Shodan InternetDB zenginleştirmesi** (pasif, anahtarsız) — çözülen her IP için Shodan'ın **zaten taradığı** açık portlar, etiketler ve bilinen CVE'ler okunur (biz port taraması **yapmayız**). Açık riskli port (RDP/SMB/DB/VNC…) ve bilinen CVE skoru yükseltir. `--no-shodan` ile kapatılır.
+- **Yönetici özeti raporu** (`report.py` / `--summary`) — paydaşa sunulabilir, yazdırılabilir (PDF) tek sayfalık özet: risk duruşu anlatısı, KPI'lar, öne çıkan sinyaller (API/doküman/panel/CVE) ve en öncelikli bulgular. Açık temalı, baskıya uygun; tarayıcıdan "Yazdır → PDF".
 - **Çıktı** — JSON + CSV (Excel-uyumlu) + bağımsız HTML dashboard. HTML raporlarda
   bulunan host ve endpoint'ler **tıklanabilir** (yeni sekmede açılır) ve her raporun
   üstünde **gelişmiş filtre/arama paneli** vardır (metin arama + select kutuları:
@@ -101,6 +102,13 @@ Tek komutluk pipeline (doğrudan sorgu):
 
 ```bash
 python recon.py "<operatör veya ülke>" --max-ops 1 --max-subs 500
+```
+
+Yönetici özeti (yazdırılabilir PDF) ile birlikte:
+
+```bash
+python recon.py "<sorgu>" --summary          # + recon_<sorgu>_ozet.html
+python report.py recon_<sorgu>.json          # mevcut çıktıdan özet üret
 ```
 
 Hızlı async varyant (büyük hedeflerde belirgin hızlanma, interaktif mod `-i` de destekler):
@@ -266,6 +274,9 @@ içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.ya
 | `recon.py` | Uçtan uca pipeline + birleşik HTML dashboard (interaktif mod `-i`) |
 | `recon_fast.py` | Async (httpx + dnspython) hızlı varyant |
 | `recon_diff.py` | İki tarama arası fark / sürekli izleme |
+| `notify.py` | Slack / webhook bildirimleri (tarama & diff) |
+| `fingerprint.py` | Teknoloji parmak izi (yönetim panelleri dahil) |
+| `report.py` | Yönetici özeti (yazdırılabilir HTML/PDF) |
 | `webpanel.py` | Yerel web panel (stdlib `http.server`, `127.0.0.1`) |
 
 ## Skorlama notu

@@ -166,7 +166,7 @@ def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  proxy: str | None = None, user_agent: str | None = None,
                  api_docs: bool = False, shodan: bool = True,
                  alert_slack: str | None = None, alert_webhook: str | None = None,
-                 alert_min: str | None = None) -> dict[str, str]:
+                 alert_min: str | None = None, summary: bool = False) -> dict[str, str]:
     report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
                                  probe_workers, do_probe, verbose, operators,
                                  proxy=proxy, user_agent=user_agent, api_docs=api_docs,
@@ -185,6 +185,12 @@ def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
         "csv": _write_csv(scored, base + ".csv"),
         "html": _write_dashboard(query, report, scored, base + ".html"),
     }
+    if summary:
+        from report import build_summary
+        data = {"query": query, "generated": datetime.now(timezone.utc).isoformat(),
+                "operators": [e["operator"] for e in report],
+                "assets": build_slim_assets(report, scored)}
+        paths["summary"] = build_summary(data, base + "_ozet.html")
     setup_logging(verbose).info("Tamamlandı. Çıktılar: %s", " | ".join(paths.values()))
     return paths
 
@@ -359,6 +365,8 @@ def main():
                    help="Tarama sonrası bulguları genel JSON webhook'a gönder (SIEM/Teams vb.).")
     p.add_argument("--alert-min", default=None, metavar="SEV",
                    help="Bildirim eşiği: YÜKSEK/ORTA/DÜŞÜK/BİLGİ (varsayılan config).")
+    p.add_argument("--summary", action="store_true",
+                   help="Yönetici özeti (yazdırılabilir HTML/PDF) üret: recon_<sorgu>_ozet.html")
     add_network_args(p)
     args = p.parse_args()
 
@@ -378,12 +386,14 @@ def main():
         run_pipeline(label, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose, operators=ops,
                      proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
-                     alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min)
+                     alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min,
+                     summary=args.summary)
     else:
         run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose,
                      proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
-                     alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min)
+                     alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min,
+                     summary=args.summary)
 
 
 if __name__ == "__main__":
