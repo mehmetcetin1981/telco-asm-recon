@@ -143,3 +143,18 @@ def test_stats_and_min_severity_filter():
     assert s["present"] == 3 and s["high"] == 1 and s["med"] == 1 and s["live"] == 2
     hi = inventory.list_assets(c, "TR", min_severity="ORTA")
     assert {a["host"] for a in hi} == {"a.tr", "b.tr"}
+
+
+def test_camara_persisted_in_inventory():
+    c = _conn()
+    a = _asset("api.tr", "ORTA", 45)
+    a["camara"] = {"families": ["SIM Swap"], "source": "corroborated"}
+    b = _asset("dev.tr", "DÜŞÜK", 20)
+    b["camara"] = {"families": ["QoD"], "source": "archive_only"}
+    inventory.record_scan(c, "TR", [a, b])
+    rows = {r["host"]: r for r in inventory.list_assets(c, "TR")}
+    assert rows["api.tr"]["camara_source"] == "corroborated"
+    assert rows["api.tr"]["camara_families"] == "SIM Swap"
+    assert rows["dev.tr"]["camara_source"] == "archive_only"
+    s = inventory.stats(c, "TR")
+    assert s["cam_corroborated"] == 1 and s["cam_archive_only"] == 1 and s["cam_live_observed"] == 0

@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS assets (
     last_seen       TEXT NOT NULL,
     last_scan_id    INTEGER,
     present         INTEGER NOT NULL DEFAULT 1,
+    camara_source   TEXT NOT NULL DEFAULT '',
+    camara_families TEXT NOT NULL DEFAULT '',
     data            TEXT,
     PRIMARY KEY (label, host)
 );
@@ -100,6 +102,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE assets ADD COLUMN miss_count INTEGER NOT NULL DEFAULT 0")
     if "status" not in cols:
         conn.execute("ALTER TABLE assets ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+    if "camara_source" not in cols:
+        conn.execute("ALTER TABLE assets ADD COLUMN camara_source TEXT NOT NULL DEFAULT ''")
+    if "camara_families" not in cols:
+        conn.execute("ALTER TABLE assets ADD COLUMN camara_families TEXT NOT NULL DEFAULT ''")
 
 
 def _sev(a: dict) -> str:
@@ -177,6 +183,9 @@ def record_scan(conn: sqlite3.Connection, label: str, slim_assets: list[dict],
     # Görülen host'lar: active, miss_count sıfır, present=1.
     for host, a in new.items():
         sev, sc, live = _sev(a), _score(a), 1 if _is_live(a) else 0
+        cam = a.get("camara") or {}
+        cam_src = cam.get("source") or ""
+        cam_fams = ";".join(cam.get("families") or [])
         data = json.dumps(a, ensure_ascii=False)
         row = conn.execute(
             "SELECT first_seen FROM assets WHERE label=? AND host=?", (label, host)
@@ -185,18 +194,19 @@ def record_scan(conn: sqlite3.Connection, label: str, slim_assets: list[dict],
             conn.execute(
                 "UPDATE assets SET operator=?, asn=?, classification=?, severity=?, "
                 "score=?, live=?, last_seen=?, last_scan_id=?, present=1, "
-                "miss_count=0, status='active', data=? WHERE label=? AND host=?",
+                "miss_count=0, status='active', camara_source=?, camara_families=?, "
+                "data=? WHERE label=? AND host=?",
                 (a.get("operator"), str(a.get("asn") or ""), a.get("classification"),
-                 sev, sc, live, ts, scan_id, data, label, host),
+                 sev, sc, live, ts, scan_id, cam_src, cam_fams, data, label, host),
             )
         else:
             conn.execute(
                 "INSERT INTO assets (label, host, operator, asn, classification, severity, "
                 "score, live, first_seen, last_seen, last_scan_id, present, "
-                "miss_count, status, data) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,1,0,'active',?)",
+                "miss_count, status, camara_source, camara_families, data) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,1,0,'active',?,?,?)",
                 (label, host, a.get("operator"), str(a.get("asn") or ""),
-                 a.get("classification"), sev, sc, live, ts, ts, scan_id, data),
+                 a.get("classification"), sev, sc, live, ts, ts, scan_id, cam_src, cam_fams, data),
             )
 
     # Görülmeyen (eski) host'lar: grace sayacı. Eşiği geçerse 'gone'.
@@ -256,7 +266,7 @@ def list_assets(conn: sqlite3.Connection, label: str | None = None,
                 present_only: bool = True, min_severity: str | None = None,
                 limit: int = 1000) -> list[dict]:
     q = "SELECT label,host,operator,asn,classification,severity,score,live," \
-        "first_seen,last_seen,present,status,miss_count FROM assets"
+        "first_seen,last_seen,present,status,miss_count,camara_source,camara_families FROM assets"
     conds, args = [], []
     if label:
         conds.append("label=?"); args.append(label)
@@ -307,9 +317,14 @@ def stats(conn: sqlite3.Connection, label: str | None = None) -> dict:
     a = conn.execute(
         f"SELECT COUNT(*) n, SUM(present) present, SUM(live) live, "
         f"SUM(CASE WHEN severity='YÜKSEK' THEN 1 ELSE 0 END) high, "
-        f"SUM(CASE WHEN severity='ORTA' THEN 1 ELSE 0 END) med "
+        f"SUM(CASE WHEN severity='ORTA' THEN 1 ELSE 0 END) med, "
+        f"SUM(CASE WHEN camara_source='corroborated' THEN 1 ELSE 0 END) cam_corr, "
+        f"SUM(CASE WHEN camara_source='live_observed' THEN 1 ELSE 0 END) cam_live, "
+        f"SUM(CASE WHEN camara_source='archive_only' THEN 1 ELSE 0 END) cam_arch "
         f"FROM assets {where}", args).fetchone()
     scans = conn.execute(
         f"SELECT COUNT(*) n FROM scans {where}", args).fetchone()["n"]
     return {"assets": a["n"] or 0, "present": a["present"] or 0, "live": a["live"] or 0,
-            "high": a["high"] or 0, "med": a["med"] or 0, "scans": scans}
+            "high": a["high"] or 0, "med": a["med"] or 0, "scans": scans,
+            "cam_corroborated": a["cam_corr"] or 0, "cam_live_observed": a["cam_live"] or 0,
+            "cam_archive_only": a["cam_arch"] or 0}
