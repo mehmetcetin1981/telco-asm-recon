@@ -403,6 +403,9 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
  .ab-web{color:var(--mut);background:rgba(255,255,255,.05)} .ab-doc{color:var(--indigo3);background:rgba(61,99,179,.18)}
  .ab-tech{color:#d8b4fe;background:rgba(192,132,252,.15)}
  .ab-wk{color:#7dd3fc;background:rgba(56,189,248,.14)}
+ .ab-cam{color:#f0abfc;background:rgba(217,70,239,.14)}
+ .ab-cam-corroborated{color:#fca5a5;background:rgba(239,68,68,.16)}
+ .ab-cam-archive_only{color:var(--mut);background:rgba(255,255,255,.05)}
  /* Envanter olay rozetleri */
  .evlist{display:flex;flex-direction:column;gap:7px;max-height:320px;overflow:auto}
  .ev{display:flex;align-items:center;gap:10px;font-size:13px;padding:7px 11px;border-radius:8px;
@@ -643,6 +646,12 @@ function apiBadge(L){
   (L&&L.tech||[]).filter(t=>t.sensitive).slice(0,2).forEach(t=>{
     html+=`<span class="apibadge ab-tech">${esc(t.name)}</span>`;
   });
+  const cam=L&&L.camara;
+  if(cam&&(cam.families&&cam.families.length||cam.portal)){
+    const srcLbl={corroborated:'CAMARA✓',live_observed:'CAMARA',archive_only:'CAMARA~'}[cam.source]||'CAMARA';
+    const fams=(cam.families||[]).join(', ')||(cam.portal?'portal':'');
+    html+=`<span class="apibadge ab-cam ab-cam-${esc(cam.source||'x')}" title="${esc(cam.source+' — '+fams)}">${esc(srcLbl)}</span>`;
+  }
   const wk=L&&L.wellknown;
   if(wk&&(Object.keys(wk.found||{}).length)){
     const bits=[];

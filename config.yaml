@@ -29,6 +29,13 @@ score:
     cleartext_http: 15       # HTTP, HTTPS'e yönlendirilmiyor
     tls_verify_error: 15     # expired/self-signed/hostname uyuşmazlığı
     shadow_it: 5             # ana/grup ASN dışı (3. taraf/gölge BT)
+    weak_cors: 15            # CORS ACAO wildcard (*) — zayıf yapılandırma
+  # Telekom kalibrasyonu (yalnız live.api varken uygulanır):
+  # telco:
+  #   gateway_auth_discount: 10      # bilinen gateway + auth portalı: beklenen -> indir
+  #   api_auth_present_discount: 10  # API + 401/403: auth mevcut (iyi duruş) -> indir
+  #   camara_corroborated: 10        # canlı + arşiv eşleşmesi (en yüksek güven)
+  #   camara_live: 5                 # yalnız canlı gözlem (archive_only = bilgilendirme)
 
 # --- Özelleştirmek istersen açıp düzenle -----------------------------------
 # --- Ağ / anonimlik --------------------------------------------------------

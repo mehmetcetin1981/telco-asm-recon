@@ -76,3 +76,28 @@ def test_doc_exposed_odoo():
                         "<html>Odoo — Set a master password to manage databases</html>")
     assert _doc_exposed("odoo", 200, "text/html", '<script>odoo.define("x")</script>')
     assert not _doc_exposed("odoo", 200, "text/html", "<html>sıradan site</html>")
+
+
+# --- PR6: CORS ek sinyalleri + canlı CAMARA tespiti ---
+def test_cors_credentials_and_vary_captured():
+    r = classify_api("api.ex.com", {"https": _scheme(signals={
+        "access-control-allow-origin": "*",
+        "access-control-allow-credentials": "true",
+        "vary": "Origin, Accept-Encoding"}), "http": {}})
+    assert r["cors"] == "*" and r["cors_credentials"] is True and r["cors_vary_origin"] is True
+    assert any("ACAC:true" in s and "Vary:Origin" in s for s in r["signals"])
+
+
+def test_live_camara_from_portal_and_path():
+    from check_http_live import _live_camara
+    # portal host -> families boş ama portal True
+    r = _live_camara("developer.op.com", {}, {}, {})
+    assert r["portal"] is True and r["source"] == "live_observed"
+    # final_url path CAMARA -> aile
+    r = _live_camara("api.op.com", {"final_url": "https://api.op.com/sim-swap/v0/check"}, {}, {})
+    assert "SIM Swap" in r["families"]
+    # wellknown disallow yolundan CAMARA
+    r = _live_camara("op.com", {}, {}, {"disallow": ["/number-verification/v1/verify"]})
+    assert "Number Verification" in r["families"]
+    # sıradan host -> boş
+    assert _live_camara("www.op.com", {"final_url": "https://www.op.com/"}, {}, {}) == {}

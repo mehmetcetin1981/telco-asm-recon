@@ -183,6 +183,19 @@ yüzeyinin en kritik ve en az incelenen katmanıdır.
 > olarak ayrılır; JSON özette `camara_likely_endpoint` ve `camara_portal_only`
 > kırılımı verilir. CAMARA uçları OIDC/CIBA + token + çoğu zaman mTLS arkasındadır.
 
+> **Canlı ↔ arşiv birleştirme (PR6):** Ana pipeline artık CAMARA'yı **canlı
+> sinyallerden** de çıkarır (ek trafik YOK): host'un final URL'i, portal etiketi
+> (`developer.*`/`apiportal.*`) ve `--wellknown` çıktısındaki yollar. `--camara-archive`
+> (opt-in, pasif Wayback) verildiğinde canlı gözlem arşivle **host bazında**
+> eşleştirilir ve kaynak üç düzeyde etiketlenir:
+> - **`corroborated`** — hem canlı hem arşiv (en yüksek güven, skorda +)
+> - **`live_observed`** — yalnız canlı gözlem (skorda küçük +)
+> - **`archive_only`** — yalnız arşiv (geçmişte görülmüş; inceleme adayı, **skor eklemez**)
+>
+> `401/403` ya da gateway/mTLS arkası yanıtlar **"doğrulanmış açık sızıntı" sayılmaz**
+> (CAMARA ucu çağrılmaz). Kaynak; CSV'de `camara_source`/`camara_families`, JSON'da
+> `assets[].camara`, panelde CAMARA rozeti ve yönetici özetinde chip olarak görünür.
+
 > **Telekom skorlaması:** operatörde bir **API gateway** ya da **auth portalı**
 > beklenen bir şeydir; canlı API'nin **401/403** vermesi *doğru duruştur* (auth
 > çalışıyor). `score.telco` bu durumlarda skoru makul ölçüde **düşürür** (yalnız

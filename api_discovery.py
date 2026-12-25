@@ -107,6 +107,33 @@ def classify_endpoint(url: str) -> str:
     return "diğer"
 
 
+def correlate_camara(live_families, archive_families) -> dict:
+    """
+    Bir host için CANLI gözlem ile ARŞİV (Wayback) CAMARA bulgularını birleştirir.
+
+    Kaynak/güven düzeyi:
+      - "corroborated"  : hem canlı hem arşivde var (en yüksek güven)
+      - "live_observed" : yalnız canlı sinyalde
+      - "archive_only"  : yalnız arşivde (geçmişte görülmüş; canlı kanıt yok)
+    Not: Hiçbiri "çağrılabilir/yetkisiz açık uç" kanıtı değildir — CAMARA uçları
+    OIDC/CIBA + token + çoğu zaman mTLS arkasındadır (DOĞRULANMALI, çağrı yapılmaz).
+
+    Döner: {} ya da {families[], source, live[], archive[]}
+    """
+    live = set(live_families or [])
+    arch = set(archive_families or [])
+    if not live and not arch:
+        return {}
+    if live and arch:
+        source = "corroborated"
+    elif live:
+        source = "live_observed"
+    else:
+        source = "archive_only"
+    return {"families": sorted(live | arch), "source": source,
+            "live": sorted(live), "archive": sorted(arch)}
+
+
 def is_api_url(url: str) -> bool:
     parsed = urlparse(url)
     hay = parsed.path + ("?" + parsed.query if parsed.query else "")

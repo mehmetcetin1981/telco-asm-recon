@@ -134,9 +134,36 @@ def score_asset(sub: dict, live: dict | None, shodan: dict | None = None) -> dic
         reasons.append("OIDC discovery ucu (standart/beklenen — bilgilendirme)")
 
     # Zayıf CORS: ACAO wildcard (*) — kimlik bilgisiyle birleşince yetkisiz erişim riski
-    if (live.get("api") or {}).get("cors") == "*":
+    api = live.get("api") or {}
+    if api.get("cors") == "*":
         score += W.get("weak_cors", 15)
-        reasons.append("CORS ACAO wildcard (*) — zayıf yapılandırma")
+        note = "CORS ACAO wildcard (*) — zayıf yapılandırma"
+        # Ek bağlam (skoru PATLATMAZ, yalnız açıklama):
+        extra = []
+        if api.get("cors_credentials"):
+            extra.append("ACAC:true")
+        if api.get("cors_vary_origin"):
+            extra.append("Vary:Origin")
+        if extra:
+            note += " [" + ", ".join(extra) + "]"
+        reasons.append(note)
+
+    # CAMARA / Open Gateway: kaynağa göre ağırlık. CAMARA varlığı saldırı YÜZEYİdir;
+    # çağrılmadığı (401/403/mTLS arkası) için "doğrulanmış sızıntı" sayılmaz — bu yüzden
+    # ağırlıklar ÖLÇÜLÜdür. corroborated > live_observed > archive_only (bilgilendirme).
+    cam = live.get("camara") or {}
+    fams = cam.get("families") or []
+    src = cam.get("source")
+    if fams and src == "corroborated":
+        score += TELCO.get("camara_corroborated", 10)
+        reasons.append(f"CAMARA (doğrulanmış/eşleşen: {', '.join(fams)})")
+    elif fams and src == "live_observed":
+        score += TELCO.get("camara_live", 5)
+        reasons.append(f"CAMARA (canlı gözlem: {', '.join(fams)})")
+    elif fams and src == "archive_only":
+        reasons.append(f"CAMARA (arşiv-only, inceleme adayı: {', '.join(fams)})")
+    elif cam.get("portal"):
+        reasons.append("geliştirici/Open Gateway portalı (inceleme adayı)")
 
     # Açıkta yönetim/altyapı paneli (teknoloji parmak izi)
     sens_tech = [t.get("name") for t in (live.get("tech") or []) if t.get("sensitive")]

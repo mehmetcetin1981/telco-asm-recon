@@ -121,3 +121,49 @@ def test_openapi_still_serious():
     live = {**LIVE200, "api_docs": [{"kind": "openapi", "path": "/openapi.json"}]}
     r = score_asset(_sub(), live)
     assert r["score"] == 40
+
+
+# --- PR6: CAMARA kaynak ağırlıkları + CORS ek not + yanlış-pozitif regresyonu ---
+def test_camara_corroborated_scored():
+    live = {**LIVE200, "camara": {"families": ["SIM Swap"], "source": "corroborated"}}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 25  # 200(15) + corroborated(10)
+    assert any("doğrulanmış" in x for x in r["reasons"])
+
+
+def test_camara_live_observed_scored():
+    live = {**LIVE200, "camara": {"families": ["SIM Swap"], "source": "live_observed"}}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 20  # 200(15) + live(5)
+
+
+def test_camara_archive_only_is_info():
+    live = {**LIVE200, "camara": {"families": ["SIM Swap"], "source": "archive_only"}}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 15  # arşiv-only skor eklemez
+    assert any("arşiv-only" in x for x in r["reasons"])
+
+
+def test_camara_portal_is_info():
+    live = {**LIVE200, "camara": {"families": [], "portal": True, "source": "live_observed"}}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 15
+    assert any("portal" in x for x in r["reasons"])
+
+
+def test_gateway_403_with_camara_no_false_positive():
+    # Gateway arkası 403 + CAMARA eşleşmesi "doğrulanmış sızıntı" gibi patlamamalı
+    live = {"https": {"status": 403}, "http": {}, "tls": {},
+            "api": {"verdict": "API", "gateway": "Apigee"},
+            "camara": {"families": ["SIM Swap"], "source": "live_observed"}}
+    r = score_asset(_sub(host="api.op.com"), live)
+    assert r["score"] == 0  # 403(0) - api_auth(10) + camara_live(5) -> max(0,..)=0
+    assert any("iyi duruş" in x for x in r["reasons"])
+
+
+def test_weak_cors_credentials_note():
+    live = {**LIVE200, "api": {"verdict": "API", "cors": "*",
+            "cors_credentials": True, "cors_vary_origin": True}}
+    r = score_asset(_sub(), live)
+    assert r["score"] == 30  # 200(15)+weak_cors(15); ek sinyaller SKORU patlatmaz
+    assert any("ACAC:true" in x and "Vary:Origin" in x for x in r["reasons"])

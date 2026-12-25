@@ -1,6 +1,7 @@
 """api_discovery sınıflandırma + CAMARA birim testleri — ağ yok."""
 from api_discovery import (is_api_url, classify_endpoint, is_doc_url,
-                           camara_family, is_portal_host, camara_confidence)
+                           camara_family, is_portal_host, camara_confidence,
+                           correlate_camara)
 
 
 def test_is_api_url():
@@ -57,3 +58,19 @@ def test_camara_confidence():
     assert camara_confidence("https://api.op.com/sim-swap/openapi.json") == "portal/doküman"
     # CAMARA değil -> boş
     assert camara_confidence("https://shop.op.com/payment/checkout") == ""
+
+
+def test_correlate_camara_sources():
+    # yalnız canlı
+    r = correlate_camara(["SIM Swap"], [])
+    assert r["source"] == "live_observed" and r["families"] == ["SIM Swap"]
+    # yalnız arşiv
+    r = correlate_camara([], ["SIM Swap"])
+    assert r["source"] == "archive_only"
+    # her ikisi -> doğrulanmış/eşleşen, aileler birleşir
+    r = correlate_camara(["SIM Swap"], ["SIM Swap", "Quality on Demand"])
+    assert r["source"] == "corroborated"
+    assert r["families"] == ["Quality on Demand", "SIM Swap"]
+    assert r["live"] == ["SIM Swap"] and "Quality on Demand" in r["archive"]
+    # hiçbiri
+    assert correlate_camara([], []) == {}

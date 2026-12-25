@@ -72,7 +72,8 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                 operators: list[dict] | None = None, cancel_event=None,
                 proxy: str | None = None, user_agent: str | None = None,
                 api_docs: bool = False, shodan: bool = True,
-                wellknown: bool = False) -> tuple[list[dict], list[dict]]:
+                wellknown: bool = False,
+                camara_archive: bool = False) -> tuple[list[dict], list[dict]]:
     """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
     Web panel ve CLI pipeline'ı bu çekirdeği paylaşır.
     cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur.
@@ -134,12 +135,49 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                         "ports": sorted(merged["ports"]), "vulns": sorted(merged["vulns"]),
                         "tags": sorted(merged["tags"]), "hostnames": sorted(merged["hostnames"])}
 
+    # --- CAMARA birleştirme: canlı gözlem + (opt-in) Wayback arşiv korelasyonu ---
+    cancelled = cancel_event is not None and cancel_event.is_set()
+    camara_by_host: dict[str, dict] = {}
+    live_cam = {h: set((r.get("camara") or {}).get("families", []))
+                for h, r in live_by_host.items() if r.get("camara")}
+    live_portal = {h for h, r in live_by_host.items()
+                   if (r.get("camara") or {}).get("portal")}
+    archive_cam: dict[str, set] = {}
+    if camara_archive and not cancelled:
+        from api_discovery import fetch_wayback
+        roots = sorted({".".join(c["sub"]["host"].split(".")[-2:]) for c in candidates})
+        log.info("CAMARA arşiv korelasyonu: %d kök alan Wayback CDX'ten taranıyor (pasif)...",
+                 len(roots))
+        for root in roots:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            try:
+                _, eps, _err = fetch_wayback(engine.session, root, log)
+            except Exception as exc:  # bir kök hatası diğerlerini durdurmasın
+                log.warning("Wayback hata (%s): %s", root, exc)
+                continue
+            for e in eps:
+                fam = e.get("camara")
+                if fam:
+                    archive_cam.setdefault(e["host"], set()).add(fam)
+    from api_discovery import correlate_camara
+    for h in set(live_cam) | set(archive_cam) | live_portal:
+        cam = correlate_camara(live_cam.get(h, set()), archive_cam.get(h, set()))
+        if not cam and h in live_portal:
+            cam = {"families": [], "source": "live_observed", "live": [], "archive": []}
+        if h in live_portal:
+            cam["portal"] = True
+        if cam:
+            camara_by_host[h] = cam
+            if h in live_by_host:
+                live_by_host[h]["camara"] = cam  # recon_score bunu okur
+
     scored = []
     for c in candidates:
         host = c["sub"]["host"]
         live = live_by_host.get(host)
         sh = shodan_by_host.get(host)
-        scored.append({**c, "live": live, "shodan": sh,
+        scored.append({**c, "live": live, "shodan": sh, "camara": camara_by_host.get(host),
                        "risk": score_asset(c["sub"], live, sh)})
     scored.sort(key=lambda x: (-x["risk"]["score"], x["sub"]["host"]))
 
@@ -158,7 +196,8 @@ def build_slim_assets(report: list[dict], scored: list[dict]) -> list[dict]:
                                 else "DIŞ/CDN" if x["sub"]["resolved_ips"] else "ÇÖZÜLEMEDİ"),
              "resolved_ips": x["sub"]["resolved_ips"],
              "matched_keywords": x["sub"]["matched_keywords"],
-             "risk": x["risk"], "live": x["live"], "shodan": x.get("shodan")} for x in scored]
+             "risk": x["risk"], "live": x["live"], "shodan": x.get("shodan"),
+             "camara": x.get("camara")} for x in scored]
 
 
 def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
@@ -168,11 +207,12 @@ def run_pipeline(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  api_docs: bool = False, shodan: bool = True,
                  alert_slack: str | None = None, alert_webhook: str | None = None,
                  alert_min: str | None = None, summary: bool = False,
-                 wellknown: bool = False) -> dict[str, str]:
+                 wellknown: bool = False, camara_archive: bool = False) -> dict[str, str]:
     report, scored = scan_assets(query, max_ops, max_subs, dns_workers,
                                  probe_workers, do_probe, verbose, operators,
                                  proxy=proxy, user_agent=user_agent, api_docs=api_docs,
-                                 shodan=shodan, wellknown=wellknown)
+                                 shodan=shodan, wellknown=wellknown,
+                                 camara_archive=camara_archive)
     # Uyarı/bildirim (hedef URL verildiyse): YÜKSEK/ORTA bulguları sink'e ilet
     try:
         from notify import notify_scan
@@ -211,12 +251,14 @@ def _write_csv(scored, path) -> str:
         w = csv.writer(f)
         w.writerow(["score", "severity", "operator", "asn", "host", "resolved_ips",
                     "https_status", "http_status", "server", "title", "tls_issuer",
-                    "tls_not_after", "open_ports", "cves", "reasons"])
+                    "tls_not_after", "open_ports", "cves", "camara_source",
+                    "camara_families", "reasons"])
         for x in scored:
             s, live, risk = x["sub"], (x["live"] or {}), x["risk"]
             https, http = live.get("https", {}), live.get("http", {})
             tls = live.get("tls") or {}
             sh = x.get("shodan") or {}
+            cam = x.get("camara") or {}
             w.writerow([risk["score"], risk["severity"], x["operator"], x["asn"], s["host"],
                         ";".join(s["resolved_ips"]), https.get("status"), http.get("status"),
                         https.get("server") or http.get("server", ""),
@@ -224,6 +266,7 @@ def _write_csv(scored, path) -> str:
                         tls.get("issuer", ""), tls.get("not_after", ""),
                         ";".join(str(p) for p in sh.get("ports", [])),
                         ";".join(sh.get("vulns", [])),
+                        cam.get("source", ""), ";".join(cam.get("families", [])),
                         " | ".join(risk["reasons"])])
     return path
 
@@ -372,6 +415,9 @@ def main():
     p.add_argument("--wellknown", action="store_true",
                    help="Well-known dosyaları çek (security.txt/robots.txt/sitemap.xml/llms.txt): "
                         "yeni host/yol + sorumlu ifşa iletişimi.")
+    p.add_argument("--camara-archive", action="store_true",
+                   help="CAMARA/Open Gateway için Wayback arşiviyle korelasyon (pasif; hedefe "
+                        "istek yok). Canlı gözlemle birleştirip corroborated/archive-only ayırır.")
     add_network_args(p)
     args = p.parse_args()
 
@@ -392,13 +438,13 @@ def main():
                      args.probe_workers, not args.no_probe, args.verbose, operators=ops,
                      proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
                      alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min,
-                     summary=args.summary, wellknown=args.wellknown)
+                     summary=args.summary, wellknown=args.wellknown, camara_archive=args.camara_archive)
     else:
         run_pipeline(args.query, args.max_ops, args.max_subs, args.dns_workers,
                      args.probe_workers, not args.no_probe, args.verbose,
                      proxy=proxy, user_agent=ua, api_docs=args.api_docs, shodan=not args.no_shodan,
                      alert_slack=args.alert_slack, alert_webhook=args.alert_webhook, alert_min=args.alert_min,
-                     summary=args.summary, wellknown=args.wellknown)
+                     summary=args.summary, wellknown=args.wellknown, camara_archive=args.camara_archive)
 
 
 if __name__ == "__main__":

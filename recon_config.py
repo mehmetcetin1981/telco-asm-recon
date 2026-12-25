@@ -186,6 +186,10 @@ DEFAULTS: dict = {
         "telco": {
             "gateway_auth_discount": 10,      # bilinen gateway + auth portalı: beklenen
             "api_auth_present_discount": 10,  # API + 401/403: auth mevcut (iyi duruş)
+            # CAMARA/Open Gateway kaynağına göre (çağrılmadığı için ölçülü ağırlık):
+            "camara_corroborated": 10,        # canlı + arşiv eşleşmesi (en yüksek güven)
+            "camara_live": 5,                 # yalnız canlı gözlem
+            # archive_only ve portal = yalnız bilgilendirme (skor eklemez)
         },
         # (eşik, etiket, css) — büyükten küçüğe
         "bands": [[70, "YÜKSEK", "high"], [40, "ORTA", "med"], [15, "DÜŞÜK", "low"], [0, "BİLGİ", "info"]],

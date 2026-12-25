@@ -43,8 +43,14 @@ def _stats(assets: list[dict]) -> dict:
     docs = [a for a in live if (a.get("live") or {}).get("api_docs")]
     panels = [a for a in live if any(t.get("sensitive") for t in ((a.get("live") or {}).get("tech") or []))]
     cves = [a for a in assets if (a.get("shodan") or {}).get("vulns")]
+    # CAMARA/Open Gateway kaynak kırılımı (PR6): corroborated > live > archive
+    def _src(a): return (a.get("camara") or {}).get("source")
+    cam_corr = [a for a in assets if _src(a) == "corroborated"]
+    cam_live = [a for a in assets if _src(a) == "live_observed" and (a.get("camara") or {}).get("families")]
+    cam_arch = [a for a in assets if _src(a) == "archive_only"]
     return {"total": len(assets), "live": len(live), "high": hi, "med": md, "low": lo,
-            "api": api, "docs": docs, "panels": panels, "cves": cves}
+            "api": api, "docs": docs, "panels": panels, "cves": cves,
+            "cam_corr": cam_corr, "cam_live": cam_live, "cam_arch": cam_arch}
 
 
 def build_summary(data: dict, path: str, top: int = 12) -> str:
@@ -70,6 +76,9 @@ def build_summary(data: dict, path: str, top: int = 12) -> str:
     if s["docs"]:   chips.append(("Açık API dokümanı", len(s["docs"])))
     if s["panels"]: chips.append(("Açık yönetim paneli", len(s["panels"])))
     if s["cves"]:   chips.append(("Bilinen CVE (Shodan)", len(s["cves"])))
+    if s["cam_corr"]: chips.append(("CAMARA doğrulanmış/eşleşen", len(s["cam_corr"])))
+    if s["cam_live"]: chips.append(("CAMARA canlı gözlem", len(s["cam_live"])))
+    if s["cam_arch"]: chips.append(("CAMARA arşiv-only (aday)", len(s["cam_arch"])))
     if contacts:    chips.append(("Sorumlu ifşa iletişimi", len(contacts)))
 
     # Otomatik anlatı

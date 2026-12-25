@@ -60,6 +60,7 @@ _HTML_BODY_RE = re.compile(r"<!doctype html|<html[\s>]", re.I)
 # Yanıttan toplanan, sınıflandırmada kullanılan ilgi çekici header'lar
 _SIGNAL_HEADERS = (
     "content-type", "www-authenticate", "access-control-allow-origin",
+    "access-control-allow-credentials", "vary",
     "server", "via", "x-powered-by", "set-cookie", "x-generator", "x-jenkins",
 )
 
@@ -273,15 +274,21 @@ def classify_api(host: str, scheme_results: dict) -> dict:
         strong = True
         reasons.append(f"API gateway: {gateway}")
 
-    acao = None
-    for k, v in merged_signals.items():
-        if k.lower() == "access-control-allow-origin":
-            acao = str(v).strip()
-            break
+    low_sig = {k.lower(): str(v).strip() for k, v in merged_signals.items()}
+    acao = low_sig.get("access-control-allow-origin")
+    acac = low_sig.get("access-control-allow-credentials", "").lower() == "true"
+    cors_vary = "origin" in low_sig.get("vary", "").lower()
     if acao is not None:
         weak = True
         if acao == "*":
-            reasons.append("CORS: ACAO wildcard (*) — zayıf yapılandırma")
+            msg = "CORS: ACAO wildcard (*) — zayıf yapılandırma"
+            # Ek bağlam (skoru patlatmaz, yalnız not): wildcard + credentials tarayıcıda
+            # geçersizdir ama yanlış yapılandırma işaretidir; Vary:Origin dinamik yansıma ipucu.
+            if acac:
+                msg += " + ACAC:true"
+            if cors_vary:
+                msg += " + Vary:Origin"
+            reasons.append(msg)
         else:
             reasons.append("CORS header (ACAO) var")
 
@@ -302,8 +309,9 @@ def classify_api(host: str, scheme_results: dict) -> dict:
     else:
         verdict, confidence = "Web", "-"
 
-    return {"verdict": verdict, "confidence": confidence,
-            "gateway": gateway, "cors": acao, "signals": reasons}
+    return {"verdict": verdict, "confidence": confidence, "gateway": gateway,
+            "cors": acao, "cors_credentials": acac, "cors_vary_origin": cors_vary,
+            "signals": reasons}
 
 
 def probe_host(session: requests.Session, host: str, proxy: str | None = None,
@@ -333,8 +341,42 @@ def probe_host(session: requests.Session, host: str, proxy: str | None = None,
     if wellknown and is_live:
         from wellknown import scan_wellknown
         wk = scan_wellknown(session, host, proxy)
+    camara = _live_camara(host, https, http, wk)
     return {"host": host, "live": is_live, "api": api, "api_docs": docs, "tech": tech,
-            "wellknown": wk, "https": https, "http": http, "tls": tls}
+            "wellknown": wk, "camara": camara, "https": https, "http": http, "tls": tls}
+
+
+def _live_camara(host: str, https: dict, http: dict, wk: dict) -> dict:
+    """
+    CANLI sinyallerden CAMARA/Open Gateway adayı çıkarır — EK TRAFİK YOK:
+    mevcut yanıtın final_url'i, host etiketinin portal olması ve (varsa)
+    wellknown çıktısındaki yollar/URL'ler üzerinden. Aktif CAMARA ucu çağrılmaz
+    (401/403 arkası ya da auth gereken uç "doğrulanmış sızıntı" sayılmaz).
+
+    Döner: {} ya da {families[], portal: bool, source: "live_observed",
+            confidence: "canlı-gözlem"}
+    """
+    from api_discovery import camara_family, is_portal_host
+    fams: set[str] = set()
+    for r in (https, http):
+        fu = (r or {}).get("final_url", "")
+        f = camara_family(fu) if fu else None
+        if f:
+            fams.add(f)
+    wk = wk or {}
+    for coll in ("sitemap_urls", "llms_links", "disallow", "new_hosts"):
+        for item in wk.get(coll, []):
+            # disallow yollar relatif; şema ekleyerek camara_family'ye uygun hale getir
+            u = item if "://" in str(item) else f"https://{host}{item}" if str(item).startswith("/") \
+                else f"https://{item}"
+            f = camara_family(u)
+            if f:
+                fams.add(f)
+    portal = is_portal_host(host)
+    if not fams and not portal:
+        return {}
+    return {"families": sorted(fams), "portal": portal,
+            "source": "live_observed", "confidence": "canlı-gözlem"}
 
 
 def load_hosts(json_path: str) -> list[str]:

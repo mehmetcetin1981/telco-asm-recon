@@ -66,7 +66,8 @@ def run_cycle(args, logger) -> bool:
         dns_workers=40, probe_workers=30, do_probe=not args.no_probe,
         verbose=args.verbose, operators=operators,
         proxy=proxy, user_agent=ua, api_docs=args.api_docs,
-        shodan=not args.no_shodan, wellknown=args.wellknown)
+        shodan=not args.no_shodan, wellknown=args.wellknown,
+        camara_archive=args.camara_archive)
     assets = build_slim_assets(report, scored)
 
     conn = inventory.connect(args.db)
@@ -132,6 +133,8 @@ def main():
     p.add_argument("--no-shodan", action="store_true", help="Shodan InternetDB zenginleştirmesini kapat")
     p.add_argument("--api-docs", action="store_true", help="(AKTİF) API dokümanı ifşa kontrolü")
     p.add_argument("--wellknown", action="store_true", help="(AKTİF) well-known dosya keşfi")
+    p.add_argument("--camara-archive", action="store_true",
+                   help="CAMARA için Wayback arşiv korelasyonu (pasif); canlı gözlemle birleştirir")
     p.add_argument("--grace-misses", type=int, default=mon.get("churn_grace_misses", 2),
                    help="Churn önleme: host kaç ardışık tur görülmezse 'kayboldu' sayılsın (varsayılan 2)")
     p.add_argument("--retention-days", type=int, default=mon.get("retention_days", 0),
