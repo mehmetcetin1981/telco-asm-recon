@@ -1,21 +1,27 @@
-MIT License
+telco-asm-recon — Ticari / Özel Mülk Lisansı
+Copyright (c) 2026 Seyit Mehmet Çetin. Tüm hakları saklıdır.
+(All Rights Reserved.)
 
-Copyright (c) 2026 Seyit Mehmet Çetin
+Bu yazılım ve ilgili tüm kaynak kodu, dokümantasyon ve varlıklar ("Yazılım")
+telif hakkıyla korunan, TİCARİ ve ÖZEL MÜLK bir üründür. Açık kaynak değildir.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. İZİN. Telif hakkı sahibinin önceden yazılı ve açık izni olmaksızın; Yazılımı
+   kullanmak, kopyalamak, çoğaltmak, değiştirmek, türev çalışma üretmek, birleştirmek,
+   yayımlamak, dağıtmak, alt-lisanslamak, satmak ya da başka biçimde yararlanmak
+   YASAKTIR. Bu depoya erişebiliyor olmak, yukarıdaki haklardan hiçbirini vermez.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. MÜLKİYET. Yazılım üzerindeki tüm fikri mülkiyet hakları telif hakkı sahibine
+   aittir. Bu lisans herhangi bir mülkiyet devri değildir.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. YETKİLİ KULLANIM. Yazılım yalnızca bir pasif OSINT / saldırı yüzeyi yönetimi
+   (ASM) aracıdır. İzin alınmış kullanıcılar dahi Yazılımı YALNIZCA sahibi oldukları
+   ya da yazılı olarak yetkilendirildikleri (ör. pentest sözleşmesi) varlıklara karşı
+   kullanabilir; bulguları sorumlu ifşa ilkeleriyle bildirmekle yükümlüdür. Yasa dışı,
+   yetkisiz veya zarar verici kullanım kesinlikle yasaktır.
+
+4. GARANTİ YOK. YAZILIM "OLDUĞU GİBİ" SUNULUR; AÇIK VEYA ZIMNİ HİÇBİR GARANTİ
+   VERİLMEZ. TELİF HAKKI SAHİBİ, YAZILIMIN KULLANIMINDAN DOĞAN HİÇBİR ZARARDAN
+   SORUMLU TUTULAMAZ.
+
+Ticari lisans, değerlendirme veya iş birliği için telif hakkı sahibiyle iletişime
+geçin.

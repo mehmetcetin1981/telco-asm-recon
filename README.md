@@ -79,9 +79,38 @@ Sonuç panelinde **"Sonuçları sil"** butonu, o taramanın çıktı dosyaların
 `recon_*.{json,csv,html}`, çalışma dizini içinde; path-traversal engelli) diskten
 kaldırır — hassas bulgular geride kalmasın.
 
-> **Güvenlik:** Sunucu yalnızca `127.0.0.1`'e bağlanır (ağa açık değildir) ve
-> yalnız `recon_*.{json,csv,html}` dosyalarını sunar (path-traversal engellenir).
-> Bir keşif aracıdır; paylaşılan/erişime açık bir makinede çalıştırmayın.
+> **Güvenlik:** Sunucu varsayılan olarak yalnızca `127.0.0.1`'e bağlanır (ağa açık
+> değildir) ve yalnız `recon_*.{json,csv,html}` dosyalarını sunar (path-traversal
+> engellenir). Bir keşif aracıdır; paylaşılan/erişime açık bir makinede token'sız
+> çalıştırmayın.
+
+### API mikroservisi modu (ss7-monitor entegrasyonu)
+
+Aynı süreç bir **JSON API mikroservisi** olarak da çalışır — başka bir sistemin
+(ör. `ss7-monitor`) tüketmesi için. Ağa açık bind + **Bearer token** + hız sınırı:
+
+```bash
+# Token üret ve ağa açık başlat (token olmadan localhost dışı bind REDDEDİLİR)
+export TELCO_ASM_TOKEN=$(openssl rand -hex 32)
+telco-asm-panel --host 0.0.0.0 --port 8765          # ya da: docker compose up -d
+```
+
+| Uç | Auth | Açıklama |
+|----|------|----------|
+| `GET /api/health` | **hayır** | `{status, service, api_version, auth}` — sağlık kontrolü |
+| `GET /api/operators?country=..` | evet | Operatör/ASN keşfi (Tor: `&tor=1`) |
+| `POST /api/scan` · `GET /api/job?id=..` · `POST /api/cancel` | evet | Tarama başlat/durum/iptal |
+| `GET /api/inventory[?label=..]` | evet | Kalıcı envanter + değişiklikler + CAMARA |
+| `GET /api/files` · `POST /api/delete` | evet | Çıktı dosyaları |
+
+- **Kimlik:** `Authorization: Bearer <TELCO_ASM_TOKEN>` (`--token` ya da `TELCO_ASM_TOKEN`; **config'e/gite yazılmaz**). Token yoksa `/api/*` → `401`.
+- **Fail-closed bind:** `--host` localhost dışında + token yok → sunucu **başlamaz**.
+- **Hız sınırı:** IP başına `--rate-limit` (varsayılan 120/dk) → aşımda `429`.
+- **Sürüm:** her yanıtta `X-API-Version` başlığı (şu an `1.0`).
+
+> `ss7-monitor` tarafı bu API'yi Go client ile çağırır; **SIM Swap / Number
+> Verification** gibi CAMARA yüzey bulguları orada SS7/sinyalleşme olaylarıyla
+> korele edilir. Ayrıntılı entegrasyon kararı: `ss7-monitor/docs/entegrasyon/`.
 
 ### CLI
 
@@ -366,7 +395,7 @@ içindeki varsayılanlar geçerlidir). Farklı yol: `RECON_CONFIG=/yol/config.ya
 | `fingerprint.py` | Teknoloji parmak izi (yönetim panelleri dahil) |
 | `wellknown.py` | Well-known dosya keşfi (security.txt/robots/sitemap/llms) |
 | `report.py` | Yönetici özeti (yazdırılabilir HTML/PDF) |
-| `webpanel.py` | Yerel web panel (stdlib `http.server`, `127.0.0.1`) |
+| `webpanel.py` | Web panel + JSON API mikroservisi (stdlib `http.server`; token auth, hız sınırı, fail-closed bind) |
 
 ## Skorlama notu
 
@@ -398,4 +427,6 @@ Her `push`/PR'da GitHub Actions (`.github/workflows/ci.yml`) testleri Python
 
 ## Lisans
 
-MIT
+**Ticari / özel mülk — Tüm hakları saklıdır.** Açık kaynak değildir; telif hakkı
+sahibinin yazılı izni olmadan kullanım/kopyalama/dağıtım yasaktır. Ayrıntı: [`LICENSE`](LICENSE).
+Ticari lisans veya iş birliği için telif hakkı sahibiyle iletişime geçin.
