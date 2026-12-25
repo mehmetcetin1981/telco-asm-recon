@@ -55,7 +55,9 @@ score:
 #   db: "asm_inventory.db"        # SQLite envanter dosyası (gerçek bulgu içerir)
 #   interval_seconds: 86400       # 24 saat; 0 veya --once -> tek tur
 #   churn_grace_misses: 2         # host kaç ardışık tur görülmezse "kayboldu" sayılsın
-#   retention_days: 0             # değişiklik günlüğü saklama (gün); 0 = sınırsız
+#                                 # (günlük/haftalık: 2; saatlik/kararsız kaynak: 3)
+#   retention_days: 0             # değişiklik günlüğü (events) saklama (gün); 0 = sınırsız
+#                                 # örn. 90 -> 90 günden eski olaylar budanır (assets korunur)
 
 # --- Uyarı / bildirim (nöbetçi mod) ----------------------------------------
 # Tarama/diff sonrası eşik üstü bulguyu Slack veya genel webhook'a gönderir.

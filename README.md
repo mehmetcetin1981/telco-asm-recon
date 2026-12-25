@@ -274,6 +274,26 @@ ara sıra host düşürür. Bir host hemen "kayboldu" sayılmaz; ardışık
 `--grace-misses` tur (varsayılan 2) görülmezse öyle işaretlenir — arada `stale`
 kalır. Böylece **sahte "yeni/kaybolan varlık" alarmları** oluşmaz.
 
+> **Eşik rehberi:** Günlük/haftalık cron taramasında `2` makuldür. **Saatlik**
+> ya da kararsız pasif kaynaklarla çalışıyorsan `--grace-misses 3` churn'ü daha
+> da azaltır (bir host "kayboldu" sayılmadan önce 3 ardışık kesinti gerekir).
+
+**Retention (değişiklik günlüğü budama):** varsayılan **kapalıdır**
+(`retention_days=0` → sınırsız, güvenli varsayılan). Uzun süreli izlemede olay
+günlüğünü sınırlamak istersen:
+
+```bash
+# Günlük tur; 90 günden eski değişiklik olaylarını buda
+python monitor.py --country TR --once --retention-days 90
+```
+
+> **DB yedek/temizlik notu:** Envanter tek bir SQLite dosyasıdır (`--db`,
+> varsayılan `asm_inventory.db`); gerçek bulgu içerir ve `.gitignore`'dadır.
+> Retention yalnız **olay günlüğünü** (`events`) budar — varlık kayıtları
+> (`assets`: ilk/son görülme, durum) korunur. Yedek için dosyayı kopyalaman
+> yeterli; WAL modunda `-wal`/`-shm` yan dosyaları da varsa birlikte kopyala
+> (ya da kopyalamadan önce bağlantıları kapat).
+
 | Bayrak | Açıklama |
 |--------|----------|
 | `--country` | Ülke adı veya ISO-2 (zorunlu) |
