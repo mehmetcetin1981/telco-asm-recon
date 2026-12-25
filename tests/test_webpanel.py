@@ -34,3 +34,47 @@ def test_operators_no_proxy_when_direct():
     # Tor/proxy yoksa doğrudan (None) — mevcut davranış korunur
     assert resolve_proxy(None, tor=False) is None
     assert resolve_proxy("", tor=False) is None
+
+
+# --- PR8: API sertleştirme (token auth / rate limit / bind güvenliği) ---
+import webpanel
+
+
+def test_auth_ok_no_token_is_open():
+    webpanel.AUTH_TOKEN = None
+    assert webpanel._auth_ok(None) is True
+    assert webpanel._auth_ok("Bearer anything") is True
+
+
+def test_auth_ok_with_token():
+    webpanel.AUTH_TOKEN = "s3cr3t-token"
+    try:
+        assert webpanel._auth_ok("Bearer s3cr3t-token") is True
+        assert webpanel._auth_ok("Bearer wrong") is False
+        assert webpanel._auth_ok("s3cr3t-token") is False   # Bearer şeması yok
+        assert webpanel._auth_ok(None) is False
+    finally:
+        webpanel.AUTH_TOKEN = None
+
+
+def test_bind_refused_fail_closed():
+    # localhost dışı + token yok -> reddet
+    assert webpanel._bind_refused("0.0.0.0", None) is True
+    assert webpanel._bind_refused("10.0.0.5", "") is True
+    # localhost -> token gerekmez
+    assert webpanel._bind_refused("127.0.0.1", None) is False
+    assert webpanel._bind_refused("localhost", None) is False
+    # localhost dışı ama token var -> izin
+    assert webpanel._bind_refused("0.0.0.0", "tok") is False
+
+
+def test_rate_limit_window():
+    webpanel.RATE_PER_MIN = 3
+    webpanel._RATE.clear()
+    try:
+        assert all(webpanel._rate_ok("9.9.9.9") for _ in range(3))
+        assert webpanel._rate_ok("9.9.9.9") is False          # 4. istek reddedilir
+        assert webpanel._rate_ok("8.8.8.8") is True           # farklı IP bağımsız
+    finally:
+        webpanel.RATE_PER_MIN = 120
+        webpanel._RATE.clear()

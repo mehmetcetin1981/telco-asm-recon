@@ -74,6 +74,15 @@ DEFAULTS: dict = {
         # Wayback CDX'ten çekilecek azami kayıt (host başına)
         "cdx_limit": 20000,
     },
+    # --- Web panel / API mikroservisi (webpanel.py) ------------------------
+    # Not: API token GÜVENLİK gereği buraya/gite YAZILMAZ — yalnız --token ya da
+    # TELCO_ASM_TOKEN ortam değişkeni ile verilir. localhost dışı bind + token yoksa
+    # sunucu başlamaz (fail-closed).
+    "server": {
+        "host": "127.0.0.1",
+        "port": 8765,
+        "rate_limit_per_min": 120,
+    },
     # --- Zamanlı izleme (monitor.py) ---------------------------------------
     # Sürekli ASM: periyodik tarama + SQLite envanter + değişiklik bildirimi.
     # CLI --db/--interval bunları ezer. interval_seconds=0 -> tek tur (zamanlayıcı).

@@ -1,0 +1,37 @@
+# telco-asm-recon — API mikroservisi (ss7-monitor entegrasyonu için)
+#
+# Kullanım:
+#   TELCO_ASM_TOKEN=$(openssl rand -hex 32) docker compose up -d
+#
+# ss7-monitor stack'ine eklemek için bu servisi oradaki compose'a kopyalayın ve
+# aynı ağa bağlayın; Go client Authorization: Bearer <TELCO_ASM_TOKEN> ile çağırır.
+#
+# GÜVENLİK: token zorunludur (ağa açık bind). Token olmadan konteyner başlamaz.
+services:
+  telco-asm-recon:
+    build: .
+    image: telco-asm-recon:latest
+    container_name: telco-asm-recon
+    # API'yi yalnız host'un localhost'una yayınla (ters proxy/ss7-monitor ağı arkası
+    # tercih edilir). Doğrudan ağa açmak için "8765:8765" yapın — token zaten zorunlu.
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      # ZORUNLU: güçlü rastgele token (ör. openssl rand -hex 32). Gite yazmayın.
+      TELCO_ASM_TOKEN: "${TELCO_ASM_TOKEN:?TELCO_ASM_TOKEN gerekli}"
+    # Konteyner içinde tüm arayüzlere bind (yayın host tarafında sınırlanır);
+    # token zorunlu olduğu için kimliksiz erişim yoktur.
+    command: ["telco-asm-panel", "--host", "0.0.0.0", "--port", "8765"]
+    restart: unless-stopped
+    # Envanter DB'sini kalıcı tut (gerçek bulgu içerir — host tarafında koru).
+    volumes:
+      - asm-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:8765/api/health'); "]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  asm-data:

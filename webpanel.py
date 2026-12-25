@@ -14,11 +14,15 @@ Kullanım:
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import logging
+import os
 import re
 import threading
+import time
 import uuid
+from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,8 +34,47 @@ from recon import _write_csv, _write_dashboard, _write_json, build_slim_assets, 
 from recon_common import GENERIC_UA, make_session, resolve_proxy, verify_anonymity
 from recon_config import CONFIG
 
+API_VERSION = "1.0"
 DB_PATH = CONFIG.get("monitor", {}).get("db", inventory.DEFAULT_DB)
 JOBS: dict[str, dict] = {}
+
+# --- Mikroservis sertleştirme (ss7-monitor entegrasyonu için) ----------------
+# AUTH_TOKEN ayarlıysa /api/* uçları Bearer token ister. 127.0.0.1 dışına bind
+# edilirken token ZORUNLUdur (fail-closed; main() başlatmayı reddeder).
+AUTH_TOKEN: str | None = None
+RATE_PER_MIN = 120
+_RATE: dict[str, deque] = {}
+_RATE_LOCK = threading.Lock()
+
+
+_LOCAL = {"127.0.0.1", "localhost", "::1"}
+
+
+def _bind_refused(host: str, token: str | None) -> bool:
+    """Fail-closed: localhost dışı bind + token yoksa True (başlatma reddedilir)."""
+    return host not in _LOCAL and not token
+
+
+def _auth_ok(header: str | None) -> bool:
+    """Authorization: Bearer <token> doğrular (sabit-zamanlı). Token yoksa serbest."""
+    if not AUTH_TOKEN:
+        return True
+    if not header or not header.lower().startswith("bearer "):
+        return False
+    return hmac.compare_digest(header[7:].strip(), AUTH_TOKEN)
+
+
+def _rate_ok(ip: str) -> bool:
+    """IP başına kayan 60 sn penceresinde RATE_PER_MIN sınırı."""
+    now = time.time()
+    with _RATE_LOCK:
+        dq = _RATE.setdefault(ip, deque())
+        while dq and now - dq[0] > 60:
+            dq.popleft()
+        if len(dq) >= RATE_PER_MIN:
+            return False
+        dq.append(now)
+    return True
 _SCAN_LOCK = threading.Lock()
 _CURRENT: dict[str, list | None] = {"log": None}
 FILE_RE = re.compile(r"^recon_[\w.\- ]+\.(json|csv|html)$")
@@ -147,16 +190,36 @@ class Handler(BaseHTTPRequestHandler):
         # Yerel araç: önbellekleme istemiyoruz (panel güncellenince tarayıcı eski
         # sayfayı göstermesin).
         self.send_header("Cache-Control", "no-store, must-revalidate")
+        self.send_header("X-API-Version", API_VERSION)
         self.end_headers()
         self.wfile.write(body)
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
 
+    def _gate(self, path: str) -> bool:
+        """/api/* için kimlik + hız denetimi. Geçerse True; değilse yanıtı gönderip False."""
+        if not path.startswith("/api/") or path == "/api/health":
+            return True
+        ip = self.client_address[0] if self.client_address else "?"
+        if not _rate_ok(ip):
+            self._json({"error": "hız sınırı aşıldı (dakikada %d)" % RATE_PER_MIN}, 429)
+            return False
+        if not _auth_ok(self.headers.get("Authorization")):
+            self._send(401, json.dumps({"error": "yetkisiz: Bearer token gerekli"}).encode(),
+                       "application/json; charset=utf-8")
+            return False
+        return True
+
     def do_GET(self):
         u = urlparse(self.path)
+        if not self._gate(u.path):
+            return
         if u.path == "/":
             return self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
+        if u.path == "/api/health":
+            return self._json({"status": "ok", "service": "telco-asm-recon",
+                               "api_version": API_VERSION, "auth": bool(AUTH_TOKEN)})
         if u.path == "/api/operators":
             qs = parse_qs(u.query)
             country = (qs.get("country", [""])[0]).strip()
@@ -219,6 +282,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if not self._gate(u.path):
+            return
         if u.path == "/api/scan":
             length = int(self.headers.get("Content-Length", 0))
             try:
@@ -551,6 +616,12 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
 <footer>telco-asm-recon · yalnız yetkili hedeflerde kullanın · çıktılar yalnızca bu makinede saklanır</footer>
 
 <script>
+// API token (ağa açık mikroservis modu): ?token=... ya da localStorage.
+const TOKEN=new URLSearchParams(location.search).get('token')||localStorage.getItem('asm_token')||'';
+if(TOKEN) localStorage.setItem('asm_token',TOKEN);
+const _fetch=window.fetch.bind(window);
+window.fetch=(u,o={})=>_fetch(u,(TOKEN&&typeof u==='string'&&u.startsWith('/api/'))
+  ?{...o,headers:{...(o.headers||{}),Authorization:'Bearer '+TOKEN}}:o);
 const $=s=>document.querySelector(s);
 let OPS=[], CURJOB=null, ASSETS=[];
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -849,28 +920,55 @@ $('#histDelAll').onclick=async()=>{
 </script></body></html>"""
 
 
-def _serve(port: int) -> ThreadingHTTPServer | None:
+def _serve(port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer | None:
     """İstenen portu dener; doluysa sonraki birkaç portu dener."""
     for p in range(port, port + 20):
         try:
-            return ThreadingHTTPServer(("127.0.0.1", p), Handler)
+            return ThreadingHTTPServer((host, p), Handler)
         except OSError:
             print(f"[!] {p} dolu, sonraki deneniyor...")
     return None
 
 
 def main():
-    p = argparse.ArgumentParser(description="telco-asm-recon web panel (yalnız 127.0.0.1)")
-    p.add_argument("--port", type=int, default=8765)
+    global AUTH_TOKEN, RATE_PER_MIN
+    srv_cfg = CONFIG.get("server", {})
+    p = argparse.ArgumentParser(description="telco-asm-recon web panel / API mikroservisi")
+    p.add_argument("--port", type=int, default=int(srv_cfg.get("port", 8765)))
+    p.add_argument("--host", default=srv_cfg.get("host", "127.0.0.1"),
+                   help="Bind adresi (varsayılan 127.0.0.1). 0.0.0.0 gibi ağa açık bind "
+                        "için --token ZORUNLUdur.")
+    p.add_argument("--token", default=None,
+                   help="API Bearer token. Boşsa TELCO_ASM_TOKEN ortam değişkenine bakılır. "
+                        "Ayarlıysa /api/* uçları token ister.")
+    p.add_argument("--rate-limit", type=int, default=int(srv_cfg.get("rate_limit_per_min", 120)),
+                   help="IP başına dakikadaki azami /api isteği (varsayılan 120)")
     args = p.parse_args()
+
+    # Token: CLI > ortam değişkeni (config'e/gite yazılmaz).
+    AUTH_TOKEN = args.token or os.environ.get("TELCO_ASM_TOKEN") or None
+    RATE_PER_MIN = max(1, args.rate_limit)
+
+    # Fail-closed: localhost dışına bind edilirken token ZORUNLU.
+    if _bind_refused(args.host, AUTH_TOKEN):
+        print("[x] GÜVENLİK: --host localhost dışında ama token yok. Ağa açık, kimliksiz "
+              "API'yi reddediyorum. --token <değer> ver ya da TELCO_ASM_TOKEN ayarla.")
+        return
+
     _install_log_bridge()
-    srv = _serve(args.port)
+    srv = _serve(args.port, args.host)
     if srv is None:
-        print("[x] Boş port bulunamadı (8765–8784 arası dolu). --port ile başka bir değer verin.")
+        print("[x] Boş port bulunamadı. --port ile başka bir değer verin.")
         return
     actual = srv.server_address[1]
-    print(f"[*] Web panel: http://127.0.0.1:{actual}  (durdurmak için Ctrl+C)")
-    print("[*] Yalnız localhost'a bağlı — ağa açık değil.")
+    shown = args.host if args.host not in ("0.0.0.0", "::") else "<bu-makinenin-ip'si>"
+    print(f"[*] telco-asm-recon API/panel: http://{shown}:{actual}  (Ctrl+C ile durdur)")
+    if args.host in _LOCAL:
+        print("[*] Yalnız localhost'a bağlı — ağa açık değil.")
+    else:
+        print(f"[*] AĞA AÇIK bind ({args.host}) — token zorunlu, hız sınırı {RATE_PER_MIN}/dk.")
+    print(f"[*] API token: {'ETKİN (Bearer)' if AUTH_TOKEN else 'yok (yalnız yerel kullanım)'} · "
+          f"sürüm {API_VERSION} · sağlık: /api/health")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
