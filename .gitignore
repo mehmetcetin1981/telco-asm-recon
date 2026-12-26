@@ -34,6 +34,8 @@ api_discovery_*.html
 *.db
 *.sqlite
 *.sqlite3
+*.db-wal
+*.db-shm
 asm_inventory.db
 
 # Yerel notlar / taslaklar
