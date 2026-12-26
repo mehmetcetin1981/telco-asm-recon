@@ -357,6 +357,30 @@ class Handler(BaseHTTPRequestHandler):
             job["cancel"].set()
             job["log"].append("[*] Durdurma istendi — yeni istek başlatılmıyor...")
             return self._json({"ok": True})
+        if u.path == "/api/inventory/delete":
+            # {"label": "nl"} -> hedefin tamamı | {"assets": [{"label","host"}, ...]} -> seçililer
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+                label = body.get("label")
+                items = [(a["label"], a["host"]) for a in body.get("assets") or []]
+                valid = (isinstance(label, str) and label and not items) or (
+                    label is None and items and all(isinstance(x, str) for it in items for x in it))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                valid = False
+            if not valid:
+                return self._json({"error": "geçersiz gövde"}, 400)
+            try:
+                saved = inventory.backup(DB_PATH)  # yedek alınamazsa silme yapılmaz
+                conn = inventory.connect(DB_PATH)
+                try:
+                    n = (inventory.delete_label(conn, label)["assets"] if label
+                         else inventory.delete_assets(conn, items))
+                finally:
+                    conn.close()
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 500)
+            return self._json({"deleted": n, "backup": saved})
         if u.path == "/api/delete":
             length = int(self.headers.get("Content-Length", 0))
             try:
@@ -634,9 +658,11 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
     <label class="check"><input type="checkbox" id="invPresent" checked> Yalnız mevcut</label>
     <button class="sec sm" id="invRefresh">↻ Yenile</button>
     <span class="cnt" id="invCnt"></span>
+    <button class="danger sm" id="invDelSel" style="color:#fff" disabled>Seçilenleri sil</button>
+    <button class="danger sm" id="invDelLabel" style="color:#fff" disabled>Hedefi tamamen sil</button>
    </div>
    <div class="tablewrap" style="max-height:420px"><table id="invTbl">
-    <thead><tr><th style="width:52px">Skor</th><th style="width:78px">Öncelik</th><th>Host</th>
+    <thead><tr><th style="width:34px"><input type="checkbox" id="invAll" title="Görünenlerin tümünü seç" aria-label="Görünenlerin tümünü seç"></th><th style="width:52px">Skor</th><th style="width:78px">Öncelik</th><th>Host</th>
       <th style="width:90px">Hedef</th><th style="width:70px">Durum</th>
       <th style="width:150px">İlk görülme</th><th style="width:150px">Son görülme</th></tr></thead>
     <tbody></tbody></table></div>
@@ -912,11 +938,11 @@ async function loadInventory(){
     const r=await fetch('/api/inventory'+(label?('?label='+encodeURIComponent(label)):''));
     INV=await r.json(); if(INV.error){throw new Error(INV.error);}
   }catch(e){ $('#invEvents').innerHTML='<span class="mut">Envanter okunamadı: '+esc(''+e)+'</span>'; return; }
-  // hedef seçeneklerini doldur (ilk yüklemede)
-  const sel=$('#invLabel');
-  if(sel.options.length<=1 && (INV.labels||[]).length){
-    (INV.labels||[]).forEach(l=>{const o=document.createElement('option');o.value=o.textContent=l;sel.appendChild(o);});
-  }
+  // hedef seçeneklerini yenile (yeni taranan eklenir, silinen kalkar)
+  const sel=$('#invLabel'); while(sel.options.length>1) sel.remove(1);
+  (INV.labels||[]).forEach(l=>{const o=document.createElement('option');o.value=o.textContent=l;sel.appendChild(o);});
+  sel.value=(INV.labels||[]).includes(label)?label:'';
+  if(sel.value!==label) return loadInventory();  // seçili hedef silinmiş: hepsini göster
   const s=INV.stats||{};
   $('#invKpis').innerHTML=`
     <div class="kpi tot"><div class="n">${s.present||0}</div><div class="l">Mevcut varlık</div></div>
@@ -927,26 +953,65 @@ async function loadInventory(){
   renderInvAssets(); renderInvEvents();
   const b=$('#invCount'); b.textContent=s.present||0; b.style.display=(s.present)?'inline-block':'none';
 }
+const ISEL=new Map();  // seçili varlıklar: anahtar -> {label,host}
+const invKey=a=>JSON.stringify([a.label,a.host]);
 function renderInvAssets(){
   const q=$('#invQ').value.trim().toLowerCase(), sv=$('#invSev').value, pres=$('#invPresent').checked;
   const rows=(INV.assets||[]).filter(a=>
     (!q||(a.host||'').toLowerCase().indexOf(q)>=0)&&(!sv||a.severity===sv)&&(!pres||a.present));
+  // Görünmeyen varlık seçili kalmasın: yanlışlıkla silinmesin.
+  const vis=new Set(rows.map(invKey)); [...ISEL.keys()].forEach(k=>{ if(!vis.has(k)) ISEL.delete(k); });
   const tb=$('#invTbl tbody'); tb.innerHTML='';
-  if(!rows.length){ tb.innerHTML='<tr><td colspan="7"><div class="empty">Kayıt yok. Bir tarama çalıştırın.</div></td></tr>'; }
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="8"><div class="empty">Kayıt yok. Bir tarama çalıştırın.</div></td></tr>'; }
   rows.forEach(a=>{
     const css={'YÜKSEK':'sv-high','ORTA':'sv-med','DÜŞÜK':'sv-low'}[a.severity]||'sv-info';
     const tr=document.createElement('tr'); if(!a.present) tr.className='gone';
-    tr.innerHTML=`<td class="score">${a.score||0}</td>
+    tr.innerHTML=`<td><input type="checkbox" data-inv aria-label="Seç: ${esc(a.host)}" ${ISEL.has(invKey(a))?'checked':''}></td>
+     <td class="score">${a.score||0}</td>
      <td><span class="sev ${css}">${esc(a.severity||'-')}</span></td>
      <td class="host"><a href="https://${esc(a.host)}" target="_blank" rel="noopener noreferrer">${esc(a.host)}</a></td>
      <td class="st">${esc(a.label||'-')}</td>
      <td class="st">${a.live?'canlı':(a.present?'—':'<span class="mut">yok</span>')}</td>
      <td class="st">${esc((a.first_seen||'').replace('T',' ').slice(0,16))}</td>
      <td class="st">${esc((a.last_seen||'').replace('T',' ').slice(0,16))}</td>`;
+    tr.querySelector('[data-inv]').onchange=e=>{
+      e.target.checked?ISEL.set(invKey(a),{label:a.label,host:a.host}):ISEL.delete(invKey(a)); updateInvSel(); };
     tb.appendChild(tr);
   });
   $('#invCnt').textContent=rows.length+' / '+(INV.assets||[]).length+' varlık';
+  updateInvSel();
 }
+function updateInvSel(){
+  const n=ISEL.size, total=document.querySelectorAll('#invTbl [data-inv]').length, all=$('#invAll'), l=$('#invLabel').value;
+  $('#invDelSel').disabled=!n; $('#invDelSel').textContent='Seçilenleri sil'+(n?' ('+n+')':'');
+  all.disabled=!total; all.checked=total>0&&n===total; all.indeterminate=n>0&&n<total;
+  $('#invDelLabel').disabled=!l; $('#invDelLabel').textContent=l?'"'+l+'" hedefini tamamen sil':'Hedefi tamamen sil';
+  $('#invDelLabel').title=l?'':'Önce soldan bir hedef seçin';
+}
+$('#invAll').onchange=()=>{
+  const on=$('#invAll').checked;
+  document.querySelectorAll('#invTbl [data-inv]').forEach(c=>{ if(c.checked!==on){ c.checked=on; c.onchange({target:c}); } });
+};
+async function deleteInv(body){
+  try{
+    const r=await fetch('/api/inventory/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(!r.ok) alert('Silinemedi: '+(d.error||r.status));
+  }catch(e){ alert('Silinemedi: '+e); }
+  await loadInventory();
+}
+const INVNOTE='\n\nÖnce veritabanının yedeği alınır. Tekrar bulunan varlık "yeni" görünür.';
+$('#invDelSel').onclick=async()=>{
+  const items=[...ISEL.values()]; if(!items.length) return;
+  const list=items.slice(0,10).map(a=>a.host+' ('+a.label+')').join('\n')+(items.length>10?'\n… ve '+(items.length-10)+' varlık daha':'');
+  if(!confirm('Seçilen '+items.length+' varlık envanterden silinsin mi?\n\n'+list+INVNOTE)) return;
+  $('#invDelSel').disabled=true; await deleteInv({assets:items});
+};
+$('#invDelLabel').onclick=async()=>{
+  const l=$('#invLabel').value; if(!l) return; const s=INV.stats||{};
+  if(!confirm('"'+l+'" hedefinin TÜM kayıtları silinsin mi?\n\n'+(s.assets||0)+' varlık, '+(s.scans||0)+' tarama ve değişiklik günlüğü.'+INVNOTE)) return;
+  $('#invDelLabel').disabled=true; await deleteInv({label:l});
+};
 function renderInvEvents(){
   const evs=INV.events||[];
   if(!evs.length){ $('#invEvents').innerHTML='<span class="mut">Henüz değişiklik kaydı yok.</span>'; return; }

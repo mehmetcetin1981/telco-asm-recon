@@ -102,6 +102,7 @@ telco-asm-panel --host 0.0.0.0 --port 8765          # ya da: docker compose up -
 | `GET /api/network[?tor=1]` | evet | Anonimlik durumu (Tor doğrulaması, çıkış IP'si) |
 | `POST /api/scan` · `GET /api/job?id=..` · `POST /api/cancel` | evet | Tarama başlat/durum/iptal |
 | `GET /api/inventory[?label=..]` | evet | Kalıcı envanter + değişiklikler + CAMARA |
+| `POST /api/inventory/delete` | evet | `{"assets":[{"label","host"}]}` ya da `{"label":".."}` — önce DB yedeği alınır (son 3 yedek tutulur) |
 | `GET /api/files` · `POST /api/delete` | evet | Çıktı dosyaları |
 
 - **Kimlik:** `Authorization: Bearer <TELCO_ASM_TOKEN>` (`--token` ya da `TELCO_ASM_TOKEN`; **config'e/gite yazılmaz**). Token yoksa `/api/*` → `401`.

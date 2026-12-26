@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 
 from recon_diff import SEV_RANK, diff
 
@@ -309,6 +310,39 @@ def prune_events(conn: sqlite3.Connection, days: int = 0) -> int:
     cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
     conn.commit()
     return cur.rowcount
+
+
+def backup(db_path: str, keep: int = 3) -> str:
+    """Silme öncesi tutarlı yedek (WAL dahil) alır; yalnız son `keep` yedeği tutar."""
+    src_path = Path(db_path)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    dst_path = src_path.with_name(f"{src_path.stem}.yedek-{stamp}.db")
+    src, dst = sqlite3.connect(db_path, timeout=5.0), sqlite3.connect(dst_path)
+    try:
+        src.backup(dst)
+        dst.execute("PRAGMA journal_mode=DELETE")  # tek dosya kalsın (-wal/-shm yok)
+    finally:
+        dst.close()
+        src.close()
+    for old in sorted(src_path.parent.glob(f"{src_path.stem}.yedek-*.db"))[:-keep]:
+        old.unlink()
+    return dst_path.name
+
+
+def delete_assets(conn: sqlite3.Connection, items: list[tuple[str, str]]) -> int:
+    """Seçili (label, host) varlıklarını ve olaylarını siler; silinen varlık sayısı döner."""
+    with conn:  # tek işlem: ya hepsi ya hiçbiri
+        n = sum(conn.execute("DELETE FROM assets WHERE label=? AND host=?", it).rowcount
+                for it in items)
+        conn.executemany("DELETE FROM events WHERE label=? AND host=?", items)
+    return n
+
+
+def delete_label(conn: sqlite3.Connection, label: str) -> dict:
+    """Bir hedefin tüm varlık, tarama ve olay kayıtlarını siler."""
+    with conn:
+        return {t: conn.execute(f"DELETE FROM {t} WHERE label=?", (label,)).rowcount
+                for t in ("assets", "scans", "events")}
 
 
 def stats(conn: sqlite3.Connection, label: str | None = None) -> dict:
