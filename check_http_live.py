@@ -26,11 +26,14 @@ from concurrent.futures import ThreadPoolExecutor
 from recon_common import (add_network_args, connect_socket, fresh_circuit_proxy, make_session,
                            resolve_network, run_concurrent, setup_logging)
 from recon_config import CONFIG
+from findings import SECURITY_HEADERS
 from fingerprint import detect_tech
 
 TIMEOUT = 6
 # Proxy/Tor'da bağlantı daha yavaş kurulur; Tor takılan akışı ~10 sn sonra taşır.
 PROXY_TIMEOUT = 12
+_PASSWORD_RE = re.compile(r"<input[^>]+type\s*=\s*[\"']?password", re.I)
+_PAGE_BYTES = 32768  # giriş formu ilk 4 KB'den sonra gelebilir
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 API_KEYWORDS = tuple(CONFIG["api_keywords"])
@@ -196,11 +199,18 @@ def probe_scheme(session: requests.Session, scheme: str, host: str, timeout: int
         headers = resp.headers
         body_sample = ""
         # Küçük bir GET: başlık + içerik tipi + gövde örneği + güncel header'lar.
-        # (Parmak izi için her zaman denenir; yalnız ilk ~4 KB okunur.)
+        # (Parmak izi için her zaman denenir; yalnız ilk ~32 KB okunur.)
+        extra = {}
         try:
             g = session.get(url, timeout=timeout, allow_redirects=True, stream=True, verify=False)
-            chunk = next(g.iter_content(4096), b"")
-            text = chunk.decode("utf-8", "ignore")
+            page = b""
+            for chunk in g.iter_content(4096):
+                page += chunk
+                if len(page) >= _PAGE_BYTES:
+                    break
+            text = page[:4096].decode("utf-8", "ignore")
+            extra = {"password_field": bool(_PASSWORD_RE.search(page.decode("utf-8", "ignore"))),
+                     "security_headers": [h for h in SECURITY_HEADERS if g.headers.get(h)]}
             m = TITLE_RE.search(text)
             title = m.group(1).strip()[:120] if m else ""
             body_sample = text[:600]
@@ -219,6 +229,7 @@ def probe_scheme(session: requests.Session, scheme: str, host: str, timeout: int
             "content_type": headers.get("Content-Type", ""),
             "signals": sig,
             "body_sample": body_sample,
+            **extra,
         }
     except requests.exceptions.ConnectTimeout:
         return {"status": "TIMEOUT", "error": "ConnectTimeout"}

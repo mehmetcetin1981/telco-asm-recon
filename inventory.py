@@ -20,6 +20,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from findings import detect, registrable_domain, security_contacts
 from recon_diff import SEV_RANK, diff
 
 DEFAULT_DB = "asm_inventory.db"
@@ -281,6 +282,56 @@ def list_assets(conn: sqlite3.Connection, label: str | None = None,
         floor = SEV_RANK.get(min_severity, 0)
         rows = [r for r in rows if SEV_RANK.get(r["severity"], 0) >= floor]
     return rows
+
+
+def list_findings(conn: sqlite3.Connection, label: str | None = None) -> list[dict]:
+    """Mevcut varlıkların kayıtlı yanıtlarından türetilen güvenlik bulguları."""
+    return [f for a in _present_assets(conn, label) for f in _asset_findings(a)]
+
+
+def _present_assets(conn: sqlite3.Connection, label: str | None = None) -> list[dict]:
+    where, args = (" AND label=?", (label,)) if label else ("", ())
+    out = []
+    for r in conn.execute(f"SELECT label, last_seen, data FROM assets WHERE present=1{where} "
+                          "ORDER BY label, host", args):
+        a = json.loads(r["data"] or "{}")
+        if a.get("host"):
+            out.append({**a, "label": r["label"], "seen": r["last_seen"]})
+    return out
+
+
+def _asset_findings(a: dict) -> list[dict]:
+    return [{**f, "host": a["host"], "label": a["label"], "seen": a["seen"],
+             "operator": a.get("operator") or "", "domain": registrable_domain(a["host"])}
+            for f in detect(a)]
+
+
+def notice_groups(conn: sqlite3.Connection, wanted: set[tuple[str, str, str]]) -> list[dict]:
+    """
+    Seçili (label, host, kind) bulgularını kurum (operatör + alan adı) bazında toplar.
+    Bulgular DB'den yeniden türetilir; bir kurumun bulgusu başkasının taslağına girmez.
+    """
+    groups: dict[tuple[str, str], dict] = {}
+    assets = _present_assets(conn)
+    for a in assets:
+        for f in _asset_findings(a):
+            if (f["label"], f["host"], f["kind"]) not in wanted:
+                continue
+            g = groups.setdefault((f["operator"], f["domain"]), {
+                "operator": f["operator"], "domain": f["domain"], "items": [], "contacts": [],
+                "ip": None})
+            if not any(x["host"] == f["host"] and x["kind"] == f["kind"] for x in g["items"]):
+                g["items"].append(f)
+            if not g["ip"] and a.get("classification") in ("ANA-ASN", "GRUP-ASN"):
+                g["ip"] = next(iter(a.get("resolved_ips") or []), None)
+    # security.txt: aynı alan adındaki herhangi bir host'tan gelebilir
+    for a in assets:
+        for g in groups.values():
+            if registrable_domain(a["host"]) == g["domain"]:
+                for c in security_contacts(a):
+                    if c["value"] not in {x["value"] for x in g["contacts"]}:
+                        g["contacts"].append(c)
+    return list(groups.values())
 
 
 def recent_events(conn: sqlite3.Connection, label: str | None = None,

@@ -47,7 +47,7 @@ telco-asm-monitor = "monitor:main"
 py-modules = [
     "recon", "recon_common", "recon_config", "recon_score", "recon_diff",
     "recon_fast", "auto_probe", "check_http_live", "api_discovery", "webpanel",
-    "notify", "fingerprint", "report", "wellknown", "inventory", "monitor",
+    "notify", "fingerprint", "report", "wellknown", "inventory", "monitor", "findings",
 ]
 
 [tool.pytest.ini_options]

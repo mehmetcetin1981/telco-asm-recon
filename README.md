@@ -84,6 +84,15 @@ kaldırır — hassas bulgular geride kalmasın.
 > engellenir). Bir keşif aracıdır; paylaşılan/erişime açık bir makinede token'sız
 > çalıştırmayın.
 
+### Güvenlik bulguları ve bildirim
+
+**Bulgular** sekmesi, taramada toplanan yanıtlardan bulgu çıkarır (açık dizin listesi, şifresiz
+giriş formu, sertifika sorunları, eski sürüm, açık panel/API dokümanı…). Açıklar **denenmez**;
+"olası" bulgular doğrulanmalıdır. Seçilen bulgular için **Bildirim hazırla**, kurum başına bir
+taslak üretir: nerede, nasıl kötüye kullanılabileceği (kısa açıklama), zararsız kontrol komutu, nasıl kapatılır. Alıcı `security.txt`'ten ya da
+IP'nin RIPE abuse kaydından önerilir. **Mail gönder** yalnız doldurulmuş pencereyi açar; panel
+hiçbir zaman kendisi e-posta göndermez.
+
 ### API mikroservisi modu (ss7-monitor entegrasyonu)
 
 Aynı süreç bir **JSON API mikroservisi** olarak da çalışır — başka bir sistemin
@@ -102,6 +111,9 @@ telco-asm-panel --host 0.0.0.0 --port 8765          # ya da: docker compose up -
 | `GET /api/network[?tor=1]` | evet | Anonimlik durumu (Tor doğrulaması, çıkış IP'si) |
 | `POST /api/scan` · `GET /api/job?id=..` · `POST /api/cancel` | evet | Tarama başlat/durum/iptal |
 | `GET /api/inventory[?label=..]` | evet | Kalıcı envanter + değişiklikler + CAMARA |
+| `GET /api/findings[?label=..]` | evet | Güvenlik bulguları (kanıt, güven düzeyi, kontrol komutu, çözüm) |
+| `POST /api/notice/draft` | evet | Seçili bulgulardan kurum başına bildirim **taslağı** — e-posta göndermez |
+| `POST /api/notice/abuse` | evet | IP'nin resmi abuse adresi (RIPEstat) |
 | `POST /api/inventory/delete` | evet | `{"assets":[{"label","host"}]}` ya da `{"label":".."}` — önce DB yedeği alınır (son 3 yedek tutulur) |
 | `GET /api/files` · `POST /api/delete` | evet | Çıktı dosyaları |
 

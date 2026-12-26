@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -28,11 +29,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import findings
 import inventory
 from auto_probe import OperatorLookupError, ReconEngine
 from recon import _write_csv, _write_dashboard, _write_json, build_slim_assets, scan_assets
 from recon_common import (GENERIC_UA, CancelToken, make_session, resolve_proxy, run_one,
-                          verify_anonymity)
+                          safe_get_json, verify_anonymity)
 from recon_config import CONFIG
 
 API_VERSION = "1.0"
@@ -306,6 +308,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 return self._json({"error": str(exc)}, 500)
             return self._json(data)
+        if u.path == "/api/findings":
+            label = parse_qs(u.query).get("label", [""])[0].strip() or None
+            try:
+                conn = inventory.connect(DB_PATH)
+                try:
+                    items = inventory.list_findings(conn, label)
+                finally:
+                    conn.close()
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 500)
+            return self._json({"findings": items})
         if u.path == "/api/files":
             # Diskteki tüm geçmiş tarama çıktıları (recon_*.{json,csv,html})
             cwd = Path.cwd()
@@ -357,6 +370,46 @@ class Handler(BaseHTTPRequestHandler):
             job["cancel"].set()
             job["log"].append("[*] Durdurma istendi — yeni istek başlatılmıyor...")
             return self._json({"ok": True})
+        if u.path == "/api/notice/draft":
+            # Yalnız TASLAK üretir; e-posta göndermez. Metin kayıtlı bulgulardan kurulur.
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+                wanted = {(str(f["label"]), str(f["host"]), str(f["kind"])) for f in body["findings"]}
+                lang = "tr" if body.get("lang") == "tr" else "en"
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return self._json({"error": "geçersiz gövde"}, 400)
+            try:
+                conn = inventory.connect(DB_PATH)
+                try:
+                    groups = inventory.notice_groups(conn, wanted)
+                finally:
+                    conn.close()
+            except Exception as exc:
+                return self._json({"error": str(exc)}, 500)
+            if not groups:
+                return self._json({"error": "seçili bulgu bulunamadı; listeyi yenileyin"}, 404)
+            return self._json({"drafts": [
+                {"operator": g["operator"], "domain": g["domain"], "count": len(g["items"]),
+                 "contacts": g["contacts"], "ip": g["ip"],
+                 **findings.build_draft(g["domain"], g["items"], lang)} for g in groups]})
+        if u.path == "/api/notice/abuse":
+            # IP'nin resmi abuse adresi (RIPEstat). Tor/proxy ayarına uyar.
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                ip = str(ipaddress.ip_address(json.loads(self.rfile.read(length) or b"{}")["ip"]))
+            except (ValueError, KeyError, TypeError):
+                return self._json({"error": "geçersiz IP"}, 400)
+            proxy, ua = _effective_network()
+            data = safe_get_json(
+                make_session(retries=1, user_agent=ua or GENERIC_UA, proxy=proxy),
+                f"https://stat.ripe.net/data/abuse-contact-finder/data.json?resource={ip}", timeout=20)
+            if data is None:
+                return self._json({"error": "RIPEstat yanıt vermedi; sonra tekrar deneyin"}, 502)
+            mails = (data.get("data") or {}).get("abuse_contacts") or []
+            return self._json({"contacts": [
+                {"value": m, "type": "email", "source": f"RIPE abuse kaydı ({ip})"}
+                for m in mails if findings.valid_email(m)]})
         if u.path == "/api/inventory/delete":
             # {"label": "nl"} -> hedefin tamamı | {"assets": [{"label","host"}, ...]} -> seçililer
             length = int(self.headers.get("Content-Length", 0))
@@ -572,6 +625,7 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
   <div class="tabs">
     <button class="tab active" data-tab="kesif" onclick="setTab('kesif')">Keşif</button>
     <button class="tab" data-tab="sonuc" onclick="setTab('sonuc')">Sonuçlar <span class="badge" id="tabCount" style="display:none">0</span></button>
+    <button class="tab" data-tab="bulgu" onclick="setTab('bulgu')">Bulgular <span class="badge" id="fndCount" style="display:none">0</span></button>
     <button class="tab" data-tab="envanter" onclick="setTab('envanter')">Envanter <span class="badge" id="invCount" style="display:none">0</span></button>
     <button class="tab" data-tab="gecmis" onclick="setTab('gecmis')">Geçmiş <span class="badge" id="histCount" style="display:none">0</span></button>
   </div>
@@ -646,6 +700,28 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
   </div>
  </section>
 
+ <section id="tab-bulgu" style="display:none">
+  <div class="card">
+   <div class="chead"><span class="ix">!</span><h2>Güvenlik bulguları</h2>
+     <span class="sub">Kayıtlı tarama yanıtlarından çıkarılır; açıklar denenmez. “Olası” olanlar yanlış alarm olabilir.</span></div>
+   <div class="toolbar">
+    <select id="fndLabel"><option value="">Hedef: hepsi</option></select>
+    <input id="fndQ" type="search" placeholder="Ara: host, bulgu…" style="min-width:180px">
+    <select id="fndSev"><option value="">Önem: hepsi</option><option>YÜKSEK</option><option>ORTA</option><option>DÜŞÜK</option><option>BİLGİ</option></select>
+    <select id="fndConf"><option value="">Güven: hepsi</option><option>doğrulandı</option><option>olası</option></select>
+    <button class="sec sm" id="fndRefresh">↻ Yenile</button>
+    <span class="cnt" id="fndCnt"></span>
+    <select id="fndLang" aria-label="Taslak dili"><option value="en">Mail dili: İngilizce</option><option value="tr">Mail dili: Türkçe</option></select>
+    <button class="sm" id="fndDraft" disabled>Bildirim hazırla</button>
+   </div>
+   <div class="tablewrap" style="max-height:460px"><table id="fndTbl">
+    <thead><tr><th style="width:34px"><input type="checkbox" id="fndAll" title="Görünenlerin tümünü seç" aria-label="Görünenlerin tümünü seç"></th>
+      <th style="width:78px">Önem</th><th style="width:100px">Güven</th><th>Host</th><th>Bulgu</th><th>Kanıt</th><th style="width:70px">Hedef</th></tr></thead>
+    <tbody></tbody></table></div>
+  </div>
+  <div id="drafts"></div>
+ </section>
+
  <section id="tab-envanter" style="display:none">
   <div class="card">
    <div class="chead"><span class="ix">▦</span><h2>Varlık envanteri</h2>
@@ -710,6 +786,8 @@ function setTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
   $('#tab-kesif').style.display = name==='kesif'?'':'none';
   $('#tab-sonuc').style.display = name==='sonuc'?'':'none';
+  $('#tab-bulgu').style.display = name==='bulgu'?'':'none';
+  if(name==='bulgu') loadFindings();
   $('#tab-envanter').style.display = name==='envanter'?'':'none';
   $('#tab-gecmis').style.display = name==='gecmis'?'':'none';
   if(name==='gecmis') loadHistory();
@@ -928,6 +1006,128 @@ function applyFilters(){
 ['#q','#fsev','#fcls','#fapi','#flive'].forEach(s=>{
   const el=$(s); el&&el.addEventListener('input',applyFilters);
 });
+
+// --- Bulgular ve bildirim taslağı -------------------------------------------
+let FND=[]; const FSEL=new Map();
+const fndKey=f=>JSON.stringify([f.label,f.host,f.kind]);
+async function loadFindings(){
+  try{
+    const r=await fetch('/api/findings'); const d=await r.json();
+    if(!r.ok) throw new Error(d.error||r.status); FND=d.findings||[];
+  }catch(e){ FND=[]; $('#fndTbl tbody').innerHTML=''; $('#fndCnt').textContent='Bulgular okunamadı: '+e.message; return; }
+  const sel=$('#fndLabel'), cur=sel.value; while(sel.options.length>1) sel.remove(1);
+  [...new Set(FND.map(f=>f.label))].forEach(l=>{const o=document.createElement('option');o.value=o.textContent=l;sel.appendChild(o);});
+  sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';
+  const n=FND.filter(f=>f.severity!=='BİLGİ').length, b=$('#fndCount'); b.textContent=n; b.style.display=n?'inline-block':'none';
+  renderFindings();
+}
+function renderFindings(){
+  const q=$('#fndQ').value.trim().toLowerCase(), l=$('#fndLabel').value, s=$('#fndSev').value, c=$('#fndConf').value;
+  const ord={'YÜKSEK':0,'ORTA':1,'DÜŞÜK':2,'BİLGİ':3};
+  const rows=FND.filter(f=>(!l||f.label===l)&&(!s||f.severity===s)&&(!c||f.confidence===c)
+    &&(!q||(f.host+' '+f.title+' '+f.evidence).toLowerCase().includes(q))).sort((a,b)=>ord[a.severity]-ord[b.severity]);
+  // Görünmeyen bulgu seçili kalmasın: yanlışlıkla taslağa girmesin.
+  const vis=new Set(rows.map(fndKey)); [...FSEL.keys()].forEach(k=>{ if(!vis.has(k)) FSEL.delete(k); });
+  const tb=$('#fndTbl tbody'); tb.innerHTML='';
+  if(!rows.length) tb.innerHTML='<tr><td colspan="7"><div class="empty">Bulgu yok. Bir tarama çalıştırın ya da filtreyi temizleyin.</div></td></tr>';
+  rows.forEach(f=>{
+    const css={'YÜKSEK':'sv-high','ORTA':'sv-med','DÜŞÜK':'sv-low'}[f.severity]||'sv-info';
+    const tr=document.createElement('tr');
+    tr.innerHTML=`<td><input type="checkbox" data-fnd aria-label="Seç: ${esc(f.host)} ${esc(f.title)}" ${FSEL.has(fndKey(f))?'checked':''}></td>
+     <td><span class="sev ${css}">${esc(f.severity)}</span></td><td class="st">${esc(f.confidence)}</td>
+     <td class="host">${esc(f.host)}</td><td>${esc(f.title)}
+      <details><summary class="mut" style="cursor:pointer;font-size:12px">Nerede, riski ne, nasıl kapatılır</summary>
+      <div class="reasons" style="margin-top:6px"><b>Nerede:</b> ${esc(f.url)}<br><b>Nasıl kötüye kullanılabilir:</b> ${esc(f.risk)}
+      ${f.check?`<br><b>Kontrol komutu:</b><pre style="white-space:pre-wrap;margin:4px 0">${esc(f.check)}</pre>`:'<br>'}
+      <b>Çözüm:</b> ${esc(f.fix)}${f.example?`<pre style="white-space:pre-wrap;margin:4px 0">${esc(f.example)}</pre>`:''}</div></details></td><td class="reasons">${esc(f.evidence)}</td><td class="st">${esc(f.label)}</td>`;
+    tr.querySelector('[data-fnd]').onchange=e=>{
+      e.target.checked?FSEL.set(fndKey(f),{label:f.label,host:f.host,kind:f.kind}):FSEL.delete(fndKey(f)); updateFndSel(); };
+    tb.appendChild(tr);
+  });
+  $('#fndCnt').textContent=rows.length+' / '+FND.length+' bulgu'; updateFndSel();
+}
+function updateFndSel(){
+  const n=FSEL.size, total=document.querySelectorAll('#fndTbl [data-fnd]').length, all=$('#fndAll');
+  $('#fndDraft').disabled=!n; $('#fndDraft').textContent='Bildirim hazırla'+(n?' ('+n+')':'');
+  all.disabled=!total; all.checked=total>0&&n===total; all.indeterminate=n>0&&n<total;
+}
+$('#fndAll').onchange=()=>{ const on=$('#fndAll').checked;
+  document.querySelectorAll('#fndTbl [data-fnd]').forEach(c=>{ if(c.checked!==on){ c.checked=on; c.onchange({target:c}); } }); };
+$('#fndRefresh').onclick=loadFindings;
+['#fndLabel','#fndQ','#fndSev','#fndConf'].forEach(s=>$(s).addEventListener('input',renderFindings));
+
+$('#fndDraft').onclick=async()=>{
+  $('#fndDraft').disabled=true;
+  try{
+    const r=await fetch('/api/notice/draft',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({findings:[...FSEL.values()],lang:$('#fndLang').value})});
+    const d=await r.json(); if(!r.ok) throw new Error(d.error||r.status);
+    renderDrafts(d.drafts);
+  }catch(e){ alert('Taslak hazırlanamadı: '+e.message); }
+  updateFndSel();
+};
+const MAIL_RE=/^[A-Za-z0-9._%+\-]+@([A-Za-z0-9\-]+\.)+[A-Za-z]{2,24}$/;
+function renderDrafts(list){
+  const box=$('#drafts'); box.innerHTML='';
+  list.forEach((d,i)=>{
+    const el=document.createElement('div'); el.className='card';
+    el.innerHTML=`<div class="chead"><span class="ix">✉</span><h2>${esc(d.domain)}</h2>
+      <span class="sub">${esc(d.operator)} · ${d.count} bulgu · taslak, henüz gönderilmedi</span></div>
+     <label class="lbl" for="dTo${i}">Alıcı</label>
+     <div class="row"><input type="text" id="dTo${i}" data-to placeholder="Adres seçin veya yazın" style="width:340px;max-width:100%">
+      <button class="sec sm" data-abuse ${d.ip?'':'disabled title="Kuruma ait IP yok (CDN/3. taraf)"'}>IP’nin abuse adresini bul</button></div>
+     <div data-contacts class="sub" style="margin:8px 0"></div>
+     <label class="lbl" for="dSu${i}">Konu</label><input type="text" id="dSu${i}" data-su style="width:100%">
+     <label class="lbl" for="dBo${i}" style="margin-top:10px">Mesaj (göndermeden önce okuyup düzenleyin)</label>
+     <textarea id="dBo${i}" data-bo rows="16" style="width:100%;background:var(--field);color:var(--fg);border:1px solid var(--line2);border-radius:9px;padding:11px;font:12.5px/1.5 ui-monospace,Consolas,monospace"></textarea>
+     <div class="row" style="margin-top:12px"><button data-gmail>Mail gönder (Gmail)</button>
+      <button class="sec" data-app>Mail programında aç</button><button class="sec" data-copy>Metni kopyala</button>
+      <span class="mut" data-msg role="status"></span></div>`;
+    const g=s=>el.querySelector('['+s+']'), msg=t=>g('data-msg').textContent=t;
+    g('data-su').value=d.subject; g('data-bo').value=d.body;
+    const contacts=[...d.contacts];
+    const show=()=>{
+      const c=g('data-contacts'); c.innerHTML='';
+      if(!contacts.length){ c.textContent='security.txt adresi bulunamadı. Abuse adresini arayın ya da kurumun sitesindeki güvenlik/iletişim adresini yazın.'; return; }
+      contacts.forEach(x=>{
+        const a=document.createElement(x.type==='url'?'a':'button');
+        if(x.type==='url'){ a.href=x.value; a.target='_blank'; a.rel='noopener noreferrer'; a.textContent='Bildirim formu: '+x.value; }
+        else { a.className='sec sm'; a.textContent=x.value; a.onclick=()=>{ g('data-to').value=x.value; }; }
+        c.appendChild(a); c.appendChild(document.createTextNode(' '+x.source+'  '));
+      });
+      const m=contacts.find(x=>x.type==='email'); if(m&&!g('data-to').value) g('data-to').value=m.value;
+    };
+    show();
+    g('data-abuse').onclick=async()=>{
+      const b=g('data-abuse'); b.disabled=true; msg('Adres aranıyor…');
+      try{
+        const r=await fetch('/api/notice/abuse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ip:d.ip})});
+        const x=await r.json(); if(!r.ok) throw new Error(x.error||r.status);
+        x.contacts.forEach(n=>{ if(!contacts.some(o=>o.value===n.value)) contacts.push(n); });
+        msg(x.contacts.length?'':'Bu IP için kayıtlı abuse adresi yok.'); show();
+      }catch(e){ msg('Adres bulunamadı: '+e.message); }
+      b.disabled=false;
+    };
+    const copy=async()=>{ await navigator.clipboard.writeText(g('data-bo').value); };
+    g('data-copy').onclick=()=>copy().then(()=>msg('Metin kopyalandı.'),()=>msg('Kopyalanamadı; metni elle seçin.'));
+    // Yalnız doldurulmuş mail penceresi açar; gönderme tuşuna kullanıcı basar.
+    const open=(make,limit)=>{
+      const to=g('data-to').value.trim();
+      if(!MAIL_RE.test(to)){ msg('Geçerli bir alıcı adresi girin.'); g('data-to').focus(); return; }
+      if(/\[(Adınız|Your name)/.test(g('data-bo').value)){ msg('Mesajın sonundaki ad/iletişim yer tutucusunu doldurun.'); g('data-bo').focus(); return; }
+      const e=encodeURIComponent; let url=make(e(to),e(g('data-su').value),e(g('data-bo').value));
+      if(url.length>limit){
+        url=make(e(to),e(g('data-su').value),''); copy().catch(()=>{});
+        msg('Metin uzun olduğu için panoya kopyalandı; açılan maile yapıştırın.');
+      } else msg('Mail penceresi açıldı. Göndermek için oradaki gönder tuşuna basın.');
+      window.open(url,'_blank','noopener');
+    };
+    g('data-gmail').onclick=()=>open((t,s,b)=>`https://mail.google.com/mail/?view=cm&fs=1&to=${t}&su=${s}&body=${b}`,7000);
+    g('data-app').onclick=()=>open((t,s,b)=>`mailto:${t.replace('%40','@')}?subject=${s}&body=${b.replace(/%0A/g,'%0D%0A')}`,1900);
+    box.appendChild(el);
+  });
+  if(list.length) box.scrollIntoView({behavior:'smooth'});
+}
 
 // --- Envanter ---------------------------------------------------------------
 let INV={assets:[],events:[],labels:[],stats:{},scans:[]};
