@@ -21,12 +21,16 @@ from datetime import datetime, timezone
 
 import requests
 
-from recon_common import (add_network_args, connect_socket, make_session,
+from concurrent.futures import ThreadPoolExecutor
+
+from recon_common import (add_network_args, connect_socket, fresh_circuit_proxy, make_session,
                            resolve_network, run_concurrent, setup_logging)
 from recon_config import CONFIG
 from fingerprint import detect_tech
 
 TIMEOUT = 6
+# Proxy/Tor'da bağlantı daha yavaş kurulur; Tor takılan akışı ~10 sn sonra taşır.
+PROXY_TIMEOUT = 12
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
 
 API_KEYWORDS = tuple(CONFIG["api_keywords"])
@@ -101,7 +105,8 @@ def _doc_exposed(kind: str, status, ct: str, body: str) -> bool:
 
 
 def probe_api_docs(session: requests.Session, host: str, proxy: str | None = None,
-                   paths: list[tuple[str, str]] | None = None, timeout: int = TIMEOUT) -> list[dict]:
+                   paths: list[tuple[str, str]] | None = None, timeout: int = TIMEOUT,
+                   schemes: tuple[str, ...] = ("https", "http")) -> list[dict]:
     """
     Bilinen API dokümanı yollarını yoklar (opt-in). Her yol için TEK GET;
     kaba kuvvet / kimlik doğrulama denemesi / parametre fuzzing YOKTUR.
@@ -110,7 +115,7 @@ def probe_api_docs(session: requests.Session, host: str, proxy: str | None = Non
     """
     paths = paths or API_DOC_PATHS
     findings: list[dict] = []
-    for scheme in ("https", "http"):
+    for scheme in schemes:
         base = f"{scheme}://{host}"
         reachable = False
         for path, kind in paths:
@@ -183,17 +188,17 @@ def grab_tls(host: str, port: int = 443, timeout: int = 5, proxy: str | None = N
         return {"verify_error": verify_err}
 
 
-def probe_scheme(session: requests.Session, scheme: str, host: str) -> dict:
+def probe_scheme(session: requests.Session, scheme: str, host: str, timeout: int = TIMEOUT) -> dict:
     url = f"{scheme}://{host}"
     try:
-        resp = session.head(url, timeout=TIMEOUT, allow_redirects=True, verify=False)
+        resp = session.head(url, timeout=timeout, allow_redirects=True, verify=False)
         title = ""
         headers = resp.headers
         body_sample = ""
         # Küçük bir GET: başlık + içerik tipi + gövde örneği + güncel header'lar.
         # (Parmak izi için her zaman denenir; yalnız ilk ~4 KB okunur.)
         try:
-            g = session.get(url, timeout=TIMEOUT, allow_redirects=True, stream=True, verify=False)
+            g = session.get(url, timeout=timeout, allow_redirects=True, stream=True, verify=False)
             chunk = next(g.iter_content(4096), b"")
             text = chunk.decode("utf-8", "ignore")
             m = TITLE_RE.search(text)
@@ -321,9 +326,27 @@ def classify_api(host: str, scheme_results: dict) -> dict:
 
 def probe_host(session: requests.Session, host: str, proxy: str | None = None,
                api_docs: bool = False, wellknown: bool = False, cancel_event=None) -> dict:
-    https = probe_scheme(session, "https", host)
-    http = probe_scheme(session, "http", host)
-    tls = grab_tls(host, proxy=proxy, cancel_event=cancel_event) if isinstance(https.get("status"), int) else None
+    timeout = PROXY_TIMEOUT if proxy else TIMEOUT
+    fresh_proxy = fresh_circuit_proxy(proxy)
+
+    def probe(scheme):
+        res = probe_scheme(session, scheme, host, timeout)
+        if res.get("status") != "TIMEOUT" or not fresh_proxy:
+            return res, session, proxy
+        # Takılan Tor yolu "kapalı" sanılmasın: bir kez yeni devreden dene.
+        s2 = make_session(retries=1, connect_retries=0, backoff=0.5, proxy=fresh_proxy,
+                          user_agent=session.headers.get("User-Agent"), cancel_event=cancel_event)
+        res = probe_scheme(s2, scheme, host, timeout)
+        return res, s2, fresh_proxy
+
+    with ThreadPoolExecutor(2) as pool:  # yanıtsız şema diğerini bekletmesin
+        (https, s_https, p_https), (http, s_http, _) = pool.map(probe, ("https", "http"))
+    # Sonraki isteklerde yalnız yanıt veren şema ve çalışan yol kullanılır.
+    https_ok = isinstance(https.get("status"), int)
+    schemes = tuple(n for n, r in (("https", https), ("http", http)) if isinstance(r.get("status"), int))
+    session = s_https if https_ok else s_http
+    tls = grab_tls(host, timeout=timeout if proxy else 5, proxy=p_https,
+                   cancel_event=cancel_event) if https_ok else None
     is_live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
     api = classify_api(host, {"https": https, "http": http}) if is_live else {
         "verdict": "-", "confidence": "-", "gateway": None, "signals": []}
@@ -337,7 +360,7 @@ def probe_host(session: requests.Session, host: str, proxy: str | None = None,
     # Gövde örneği yalnız sınıflandırma içindi; çıktıya yazma (boyut/gizlilik)
     for r in (https, http):
         r.pop("body_sample", None)
-    docs = probe_api_docs(session, host, proxy) if (api_docs and is_live) else []
+    docs = probe_api_docs(session, host, proxy, timeout=timeout, schemes=schemes) if (api_docs and is_live) else []
     # Aktif Odoo işaretçisi doğruladıysa Odoo'yu hassas teknoloji olarak da ekle
     if any(d.get("kind") in ("odoo", "odoo-db-manager") for d in docs) \
             and not any(t["name"] == "Odoo" for t in tech):
@@ -345,7 +368,7 @@ def probe_host(session: requests.Session, host: str, proxy: str | None = None,
     wk = {}
     if wellknown and is_live:
         from wellknown import scan_wellknown
-        wk = scan_wellknown(session, host, proxy)
+        wk = scan_wellknown(session, host, proxy, schemes=schemes)
     camara = _live_camara(host, https, http, wk)
     return {"host": host, "live": is_live, "api": api, "api_docs": docs, "tech": tech,
             "wellknown": wk, "camara": camara, "https": https, "http": http, "tls": tls}
@@ -420,7 +443,7 @@ def main():
         log.warning("AKTİF MOD: API dokümanı ifşa kontrolü açık — her canlı host'a bilinen "
                     "doküman yollarına doğrudan GET atılacak. Yalnız YETKİLİ kapsamda kullanın.")
     session = make_session(retries=2, backoff=0.5, pool_size=args.workers * 2,
-                           user_agent=ua, proxy=proxy)
+                           user_agent=ua, proxy=proxy, connect_retries=0 if proxy else None)
 
     hosts = load_hosts(args.json_path)
     log.info("%d API adayı HTTP/HTTPS yönünden eşzamanlı yoklanıyor (%d işçi)...", len(hosts), args.workers)

@@ -352,6 +352,12 @@ python recon_fast.py "<sorgu>" --tor
 python recon.py "<sorgu>" --proxy socks5h://127.0.0.1:9150   # özel proxy (Tor Browser portu vb.)
 ```
 
+> **PeeringDB istisnası:** PeeringDB bazı Tor çıkışlarını engelliyor (403).
+> `config.yaml → network.peeringdb_direct_fallback: true` ise engellenince **yalnız operatör
+> listesi** doğrudan çekilir (PeeringDB gerçek IP'nizi görür), tarama Tor'da kalır.
+> Liste, istek sınırına takılmamak için 24 saat bellekte tutulur.
+> Varsayılan `false`.
+
 **Tam anonimlik — sızıntı yok.** Üç kanal da proxy'den geçer:
 - **HTTP(S):** `requests`/`httpx` oturumları `socks5h` proxy'ye bağlanır.
 - **DNS:** yerel `getaddrinfo` yerine **DoH (DNS-over-HTTPS)** kullanılır; istek

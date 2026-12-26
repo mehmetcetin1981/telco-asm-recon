@@ -80,8 +80,10 @@ def score_asset(sub: dict, live: dict | None, shodan: dict | None = None) -> dic
             score = min(sh_add, 100)
             label, css = _band(score)
             return {"score": score, "severity": label, "severity_css": css, "reasons": sh_reasons}
-        return {"score": 0, "severity": "BİLGİ", "severity_css": "info",
-                "reasons": ["çözülemedi/kapalı"] if not sub.get("resolved_ips") else ["port kapalı"]}
+        timed_out = any(((live or {}).get(s) or {}).get("status") == "TIMEOUT" for s in ("https", "http"))
+        why = ("çözülemedi/kapalı" if not sub.get("resolved_ips")
+               else "yanıt yok (zaman aşımı)" if timed_out else "port kapalı")
+        return {"score": 0, "severity": "BİLGİ", "severity_css": "info", "reasons": [why]}
 
     # Non-prod ortam internete açık + canlı
     if any(k in sub_part for k in NONPROD):

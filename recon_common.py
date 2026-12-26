@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import logging
 import queue
+import secrets
 import socket
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Callable, Iterable, Iterator, TypeVar
@@ -25,6 +27,8 @@ except Exception:  # pragma: no cover
 
 T = TypeVar("T")
 R = TypeVar("R")
+
+MAX_RETRY_WAIT = 30  # sn; tek bir yeniden deneme öncesi azami bekleme
 
 DEFAULT_UA = "SS7Secure-AutoProbe/3.0 (+https://ss7secure.com)"
 # Anonim modda kimlik açığa çıkmasın diye jenerik tarayıcı UA
@@ -68,6 +72,19 @@ def resolve_proxy(proxy: str | None = None, tor: bool = False) -> str | None:
     if tor:
         return "socks5h://127.0.0.1:9050"  # Tor varsayılan SOCKS portu (uzak DNS)
     return None
+
+
+def fresh_circuit_proxy(proxy: str | None) -> str | None:
+    """
+    Yerel Tor için AYRI devre kullanan proxy URL'si (rastgele SOCKS kimliği; Tor'un
+    varsayılan IsolateSOCKSAuth davranışı). Tor değilse None. Takılan bir çıkış
+    düğümünde aynı yoldan tekrar denemek yerine yeni yol açmak için kullanılır.
+    """
+    u = urlparse(proxy or "")
+    if (u.scheme not in ("socks5", "socks5h") or u.username
+            or u.hostname not in ("127.0.0.1", "localhost") or u.port not in (9050, 9150)):
+        return None
+    return f"{u.scheme}://asm{secrets.token_hex(6)}:x@{u.hostname}:{u.port}"
 
 
 def connect_socket(host: str, port: int, timeout: float, proxy: str | None = None):
@@ -221,6 +238,7 @@ def make_session(
     pool_size: int = 50,
     proxy: str | None = None,
     cancel_event=None,
+    connect_retries: int | None = None,
 ) -> requests.Session:
     """
     429/5xx durumlarında otomatik retry + exponential backoff yapan,
@@ -244,13 +262,17 @@ def make_session(
             return super().increment(*args, **kwargs)
 
         def sleep(self, response=None):
-            if cancel_event is None:
-                return super().sleep(response)
+            # Sunucu saatlerce Retry-After verebilir (ör. PeeringDB ~1 saat): tarama
+            # takılmasın diye bekleme MAX_RETRY_WAIT ile sınırlı.
             delay = None
             if self.respect_retry_after_header and response is not None:
                 delay = self.get_retry_after(response)
-            cancel_event.wait(delay or self.get_backoff_time())
-            check_cancel()
+            delay = min(delay or self.get_backoff_time(), MAX_RETRY_WAIT)
+            if cancel_event is None:
+                time.sleep(delay)
+            else:
+                cancel_event.wait(delay)
+                check_cancel()
 
     class _Adapter(HTTPAdapter):
         def send(self, *args, **kwargs):  # her yönlendirme adımı da buradan geçer
@@ -264,7 +286,7 @@ def make_session(
 
     retry_cfg = _Retry(
         total=retries,
-        connect=retries,
+        connect=retries if connect_retries is None else connect_retries,
         read=retries,
         status=retries,
         backoff_factor=backoff,

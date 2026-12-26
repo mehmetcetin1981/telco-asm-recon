@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import inventory
-from auto_probe import ReconEngine
+from auto_probe import OperatorLookupError, ReconEngine
 from recon import _write_csv, _write_dashboard, _write_json, build_slim_assets, scan_assets
 from recon_common import (GENERIC_UA, CancelToken, make_session, resolve_proxy, run_one,
                           verify_anonymity)
@@ -252,19 +252,25 @@ class Handler(BaseHTTPRequestHandler):
             country = (qs.get("country", [""])[0]).strip()
             if not country:
                 return self._json({"error": "ülke gerekli"}, 400)
-            # Anonimlik: Tor/proxy seçiliyse operatör keşfi de (PeeringDB) oradan
-            # gitsin — aksi halde gerçek IP PeeringDB'ye sızar.
+            # Anonimlik: Tor/proxy seçiliyse operatör keşfi de (PeeringDB) oradan gider;
+            # engellenirse doğrudan yalnız network.peeringdb_direct_fallback açıksa denenir.
             tor = qs.get("tor", ["0"])[0] in ("1", "true", "on")
             proxy, ua = _effective_network(qs.get("proxy", [""])[0], tor)
-            ops = ReconEngine(proxy=proxy, user_agent=ua).find_operators_peeringdb(country)
+            try:
+                engine = ReconEngine(proxy=proxy, user_agent=ua)
+                ops = engine.find_operators_peeringdb(country, raise_errors=True)
+            except OperatorLookupError as exc:
+                return self._json({"error": str(exc)}, 502)
             ops.sort(key=lambda o: (o["name"] or "").lower())
-            return self._json({"operators": ops})
+            return self._json({"operators": ops, "direct": engine.peeringdb_used_direct})
         if u.path == "/api/network":
             # Anonimlik durumu. Dışarı istek yalnız ?tor=1 ile atılır (çıkış
             # doğrulaması); parametresiz çağrı anında ayarı döndürür. Proxy URL'si (parola içerebilir) dönmez.
             tor = parse_qs(u.query).get("tor", ["0"])[0] in ("1", "true", "on")
             proxy, ua = _effective_network(tor=tor)
             data = {"forced": _anonymity_forced(), "anonymous": bool(proxy),
+                    "operators_direct_fallback": bool(
+                        proxy and (CONFIG.get("network") or {}).get("peeringdb_direct_fallback")),
                     "verified": None, "exit_ip": None}
             if tor:
                 try:
@@ -565,6 +571,7 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
     <label class="check"><input type="checkbox" id="wellknown"> Well-known dosya keşfi <span class="mut">(aktif)</span></label>
     <label class="check"><input type="checkbox" id="tor"> Tor üzerinden <span class="mut">(anonim)</span></label>
    </div>
+   <div class="warn hot" id="opsMsg" role="alert" style="display:none"></div>
    <div id="opsWrap" style="display:none">
     <div class="row" style="margin-top:14px">
      <button class="sec sm" id="selAll">Tümünü seç</button>
@@ -578,9 +585,11 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
     ya da yazılı pentest kapsamındaki varlıklarda çalıştırın; bulguları sorumlu ifşa ile iletin.</div>
    <div class="warn hot" id="warnActive" style="display:none">🔴 <b>Aktif mod:</b> “API dokümanı kontrolü” ya da
     “Well-known” açık — canlı host’lara doğrudan GET atılır. Yalnız <b>yetkili kapsamda</b> kullanın.</div>
-   <div class="warn base" id="warnTor" style="display:none">🧅 <b>Tor:</b> Tüm trafik Tor üzerinden (uzak DNS + DoH,
-    sızıntısız). <b>Tor’un 127.0.0.1:9050’de çalışması gerekir.</b> Tarama öncesi anonimlik doğrulanır;
-    doğrulanamazsa tarama güvenlik için iptal edilir.</div>
+   <div class="warn base" id="warnTor" style="display:none">🧅 <span><b>Tor:</b> Tarama trafiği Tor üzerinden (uzak DNS + DoH).
+    <b>Tor’un 127.0.0.1:9050’de çalışması gerekir.</b> Tarama öncesi anonimlik doğrulanır;
+    doğrulanamazsa tarama güvenlik için iptal edilir.
+    <span id="opsDirect" style="display:none"><br>⚠ <b>Operatör listesi istisnası:</b> PeeringDB Tor çıkışını
+    engellerse liste doğrudan alınır; bu sorguda gerçek IP’niz PeeringDB’ye görünür.</span></span></div>
   </div>
 
   <div class="card" id="runPanel" style="display:none">
@@ -647,10 +656,12 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
     <button class="sec sm" id="histRefresh">↻ Yenile</button>
     <input id="histQ" type="search" placeholder="Ara: dosya adı…" style="min-width:200px">
     <span class="cnt" id="histCnt"></span>
+    <button class="danger sm" id="histDelSel" style="color:#fff" disabled>Seçilenleri sil</button>
     <button class="danger sm" id="histDelAll" style="color:#fff">Tümünü sil</button>
    </div>
    <div class="tablewrap"><table id="histTbl">
-    <thead><tr><th>Dosya</th><th style="width:70px">Tür</th><th style="width:90px">Boyut</th>
+    <thead><tr><th style="width:34px"><input type="checkbox" id="histAll" title="Görünenlerin tümünü seç" aria-label="Görünenlerin tümünü seç"></th>
+      <th>Dosya</th><th style="width:70px">Tür</th><th style="width:90px">Boyut</th>
       <th style="width:140px">Tarih</th><th style="width:150px">İşlem</th></tr></thead>
     <tbody></tbody></table></div>
   </div>
@@ -695,6 +706,7 @@ async function refreshNet(){
     if(d.forced){ $('#tor').checked=true; $('#tor').disabled=true;
       $('#tor').parentElement.title='config.yaml ile zorunlu';
       if(!on) return refreshNet(); }  // kutuyu hemen kilitle, sonra çıkışı doğrula
+    $('#opsDirect').style.display=d.operators_direct_fallback?'':'none';
     if(!d.anonymous) show('var(--warn)','Tor kapalı · gerçek IP');
     else if(d.verified) show('var(--ok)','Tor açık · çıkış '+d.exit_ip);
     else show('var(--bad)','Tor doğrulanamadı');
@@ -702,12 +714,16 @@ async function refreshNet(){
 }
 $('#tor').onchange=refreshNet; refreshNet();
 
+function opsMsg(m){ $('#opsMsg').textContent=m||''; $('#opsMsg').style.display=m?'flex':'none'; }
 $('#btnOps').onclick=async()=>{
+  opsMsg('');
   const c=$('#country').value.trim(); if(!c)return;
   $('#btnOps').disabled=true; $('#btnOps').textContent='Getiriliyor…';
   try{
     const r=await fetch('/api/operators?country='+encodeURIComponent(c)+($('#tor').checked?'&tor=1':''));
-    const d=await r.json(); OPS=d.operators||[];
+    const d=await r.json();
+    if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
+    OPS=d.operators||[];
     const box=$('#ops'); box.innerHTML='';
     OPS.forEach((o,i)=>{
       const row=document.createElement('label'); row.className='op';
@@ -715,10 +731,10 @@ $('#btnOps').onclick=async()=>{
         <span class="web">${esc(o.website||'')}</span>`;
       box.appendChild(row);
     });
-    $('#opCount').textContent=OPS.length+' operatör bulundu';
+    $('#opCount').textContent=OPS.length+' operatör bulundu'+(d.direct?' · Tor engellendi, liste doğrudan alındı':'');
     $('#opsWrap').style.display= OPS.length?'block':'none';
-    if(!OPS.length) $('#ops').innerHTML='<div class="op mut">Operatör bulunamadı.</div>';
-  }catch(e){ $('#opCount').textContent='Hata: '+e; }
+    if(!OPS.length) opsMsg('Bu ülke için operatör bulunamadı.');
+  }catch(e){ OPS=[]; $('#opsWrap').style.display='none'; opsMsg('Operatör listesi alınamadı: '+e.message); }
   finally{ $('#btnOps').disabled=false; $('#btnOps').textContent='Operatörleri getir'; }
 };
 $('#country').addEventListener('keydown',e=>{if(e.key==='Enter')$('#btnOps').click();});
@@ -947,7 +963,7 @@ $('#invLabel').addEventListener('change',loadInventory);
 });
 
 // --- Geçmiş taramalar -------------------------------------------------------
-let HIST=[];
+let HIST=[]; const HSEL=new Set();  // seçili dosya adları
 const fmtSize=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';
 async function loadHistory(){
   try{
@@ -959,11 +975,14 @@ async function loadHistory(){
 function renderHistory(){
   const q=$('#histQ').value.trim().toLowerCase();
   const rows=HIST.filter(f=>!q||f.name.toLowerCase().indexOf(q)>=0);
+  // Görünmeyen (filtrelenmiş/silinmiş) dosya seçili kalmasın: yanlışlıkla silinmesin.
+  const vis=new Set(rows.map(f=>f.name)); [...HSEL].forEach(n=>{ if(!vis.has(n)) HSEL.delete(n); });
   const tb=$('#histTbl tbody'); tb.innerHTML='';
-  if(!rows.length){ tb.innerHTML='<tr><td colspan="5"><div class="empty">Kayıtlı çıktı yok.</div></td></tr>'; }
+  if(!rows.length){ tb.innerHTML='<tr><td colspan="6"><div class="empty">Kayıtlı çıktı yok.</div></td></tr>'; }
   rows.forEach(f=>{
     const tr=document.createElement('tr');
-    tr.innerHTML=`<td class="host"><a href="/api/file?name=${encodeURIComponent(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a></td>
+    tr.innerHTML=`<td><input type="checkbox" data-sel="${esc(f.name)}" aria-label="Seç: ${esc(f.name)}" ${HSEL.has(f.name)?'checked':''}></td>
+      <td class="host"><a href="/api/file?name=${encodeURIComponent(f.name)}" target="_blank" rel="noopener">${esc(f.name)}</a></td>
       <td class="st">${esc((f.ext||'').toUpperCase())}</td>
       <td class="st">${esc(fmtSize(f.size||0))}</td>
       <td class="st">${esc(f.mtime||'')}</td>
@@ -974,22 +993,51 @@ function renderHistory(){
     btn.onclick=async()=>{
       const name=btn.getAttribute('data-del');
       if(!confirm('Diskten silinsin mi?\n'+name))return;
-      btn.disabled=true;
-      await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({names:[name]})});
-      loadHistory();
+      btn.disabled=true; await deleteFiles([name]);
     };
   });
+  tb.querySelectorAll('input[data-sel]').forEach(c=>{
+    c.onchange=()=>{ c.checked?HSEL.add(c.dataset.sel):HSEL.delete(c.dataset.sel); updateHistSel(); };
+  });
   $('#histCnt').textContent=rows.length+' / '+HIST.length+' dosya';
+  updateHistSel();
 }
+function updateHistSel(){
+  const n=HSEL.size, total=document.querySelectorAll('#histTbl input[data-sel]').length, all=$('#histAll');
+  $('#histDelSel').disabled=!n;
+  $('#histDelSel').textContent='Seçilenleri sil'+(n?' ('+n+')':'');
+  all.disabled=!total; all.checked=total>0&&n===total; all.indeterminate=n>0&&n<total;
+}
+async function deleteFiles(names){
+  try{
+    const r=await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({names})});
+    const d=await r.json();
+    if(!r.ok) alert('Silinemedi: '+(d.error||r.status));
+    else if((d.errors||[]).length) alert('Silinemeyen dosyalar:\n'+d.errors.join('\n'));
+  }catch(e){ alert('Silinemedi: '+e); }
+  await loadHistory();
+}
+$('#histAll').onchange=()=>{
+  const on=$('#histAll').checked;
+  document.querySelectorAll('#histTbl input[data-sel]').forEach(c=>{
+    c.checked=on; on?HSEL.add(c.dataset.sel):HSEL.delete(c.dataset.sel); });
+  updateHistSel();
+};
+$('#histDelSel').onclick=async()=>{
+  const names=[...HSEL]; if(!names.length) return;
+  const list=names.slice(0,10).join('\n')+(names.length>10?'\n… ve '+(names.length-10)+' dosya daha':'');
+  if(!confirm('Seçilen '+names.length+' dosya diskten silinsin mi?\n\n'+list)) return;
+  $('#histDelSel').disabled=true; $('#histDelSel').textContent='Siliniyor…';
+  await deleteFiles(names);
+};
 $('#histRefresh').onclick=loadHistory;
 $('#histQ').addEventListener('input',renderHistory);
 $('#histDelAll').onclick=async()=>{
   if(!HIST.length){alert('Silinecek dosya yok');return;}
   if(!confirm('TÜM tarama çıktıları ('+HIST.length+' dosya) diskten silinsin mi?'))return;
   $('#histDelAll').disabled=true; $('#histDelAll').textContent='Siliniyor…';
-  await fetch('/api/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({names:HIST.map(f=>f.name)})});
+  await deleteFiles(HIST.map(f=>f.name));
   $('#histDelAll').disabled=false; $('#histDelAll').textContent='Tümünü sil';
-  loadHistory();
 };
 </script></body></html>"""
 

@@ -24,7 +24,8 @@ import httpx
 from auto_probe import DEFAULT_RELATED_ASNS, ReconEngine
 from recon import (_write_csv, _write_dashboard, _write_json, collect_candidates,
                    select_operators_interactive)
-from recon_common import GENERIC_UA, add_network_args, resolve_network, setup_logging
+from recon_common import (GENERIC_UA, add_network_args, fresh_circuit_proxy, resolve_network,
+                          setup_logging)
 from recon_config import CONFIG
 from recon_score import score_asset
 
@@ -121,17 +122,21 @@ async def _probe_scheme(client: httpx.AsyncClient, scheme: str, host: str) -> di
 
 
 async def aprobe_host(client, host: str, sem: asyncio.Semaphore, proxy: str | None = None,
-                      doc_session=None) -> dict:
+                      doc_session=None, retry_client=None) -> dict:
     async with sem:
-        https = await _probe_scheme(client, "https", host)
-        http = await _probe_scheme(client, "http", host)
+        async def probe(scheme):
+            res = await _probe_scheme(client, scheme, host)
+            if res.get("status") == "TIMEOUT" and retry_client is not None:
+                res = await _probe_scheme(retry_client, scheme, host)  # yeni Tor devresi
+            return res
+        https, http = await asyncio.gather(probe("https"), probe("http"))
     tls = None
     live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
     if isinstance(https.get("status"), int):
         # TLS özeti senkron grab_tls; event loop'u bloklamadan thread'de çalıştır
         # (proxy verilirse ham TLS soketi de SOCKS/Tor üzerinden gider)
         from check_http_live import grab_tls
-        tls = await asyncio.to_thread(grab_tls, host, 443, 5, proxy)
+        tls = await asyncio.to_thread(grab_tls, host, 443, 12 if proxy else 5, proxy)
     docs = []
     if doc_session is not None and live:
         # API dokümanı ifşa kontrolü (opt-in, aktif) — proxied sync session ile
@@ -237,13 +242,22 @@ async def _run(query, max_ops, max_subs, dns_conc, http_conc, do_probe, verbose,
         log.info("%d host async HTTP/HTTPS + TLS yoklanıyor (eşzamanlılık=%d)...", len(hosts), http_conc)
         http_sem = asyncio.Semaphore(http_conc)
         limits = httpx.Limits(max_connections=http_conc, max_keepalive_connections=http_conc)
-        timeout = httpx.Timeout(6.0, connect=6.0)
+        timeout = httpx.Timeout(12.0 if proxy else 6.0)
         doc_session = engine.session if api_docs else None
-        async with httpx.AsyncClient(verify=False, follow_redirects=True, http2=False,
-                                     limits=limits, timeout=timeout, proxy=proxy,
-                                     headers={"User-Agent": user_agent or GENERIC_UA}) as client:
-            probes = await asyncio.gather(
-                *(aprobe_host(client, h, http_sem, proxy, doc_session) for h in hosts))
+        def new_client(px):
+            return httpx.AsyncClient(verify=False, follow_redirects=True, http2=False,
+                                     limits=limits, timeout=timeout, proxy=px,
+                                     headers={"User-Agent": user_agent or GENERIC_UA})
+        fresh = fresh_circuit_proxy(proxy)
+        retry_client = new_client(fresh) if fresh else None
+        try:
+            async with new_client(proxy) as client:
+                probes = await asyncio.gather(
+                    *(aprobe_host(client, h, http_sem, proxy, doc_session, retry_client)
+                      for h in hosts))
+        finally:
+            if retry_client is not None:
+                await retry_client.aclose()
         live_by_host = {p["host"]: p for p in probes}
 
     # Shodan InternetDB (pasif): açık port / bilinen CVE

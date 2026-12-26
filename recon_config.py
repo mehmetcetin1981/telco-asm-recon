@@ -57,6 +57,9 @@ DEFAULTS: dict = {
         "doh_url": "https://1.1.1.1/dns-query",
         # proxy/tor etkinse tarama öncesi gerçekten Tor'dan çıkıldığını doğrula
         "verify_anonymity": True,
+        # PeeringDB bazı Tor çıkışlarını engeller (WAF 403). True: anonim modda engellenirse
+        # YALNIZ operatör listesi doğrudan alınır (PeeringDB gerçek IP'yi görür).
+        "peeringdb_direct_fallback": False,
     },
     # --- API keşfi (pasif) -------------------------------------------------
     # api_discovery.py: arşiv (Wayback CDX) URL'lerinden API endpoint'i işaret

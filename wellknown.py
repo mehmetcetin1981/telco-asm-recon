@@ -94,7 +94,8 @@ def _get_text(session, url: str, timeout: int = 10) -> tuple[int | str, str]:
         return "ERR", str(exc)[:80]
 
 
-def scan_wellknown(session, host: str, proxy: str | None = None, root_domain: str | None = None) -> dict:
+def scan_wellknown(session, host: str, proxy: str | None = None, root_domain: str | None = None,
+                   schemes: tuple[str, ...] = ("https", "http")) -> dict:
     """
     Host için well-known dosyaları çeker ve özet çıkarır.
     Döner: {found{path:status}, disallow[], sitemap_urls[], security[], llms_links[], new_hosts[]}
@@ -108,7 +109,7 @@ def scan_wellknown(session, host: str, proxy: str | None = None, root_domain: st
     llms_links: list[str] = []
     all_urls: list[str] = []
 
-    for scheme in ("https", "http"):
+    for scheme in schemes:
         base = f"{scheme}://{host}"
         reachable = False
         for path in WELLKNOWN_PATHS:

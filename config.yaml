@@ -45,6 +45,8 @@ score:
 # network:
 #   proxy: "socks5h://127.0.0.1:9050"   # Tor. Boş = doğrudan bağlantı.
 #   tor: false                          # true + proxy boş -> socks5h://127.0.0.1:9050
+#   peeringdb_direct_fallback: false     # true: PeeringDB Tor'u engellerse yalnız operatör listesi
+#                                       # doğrudan alınır (PeeringDB gerçek IP'yi görür)
 #   user_agent: ""                      # boş: anonim modda jenerik tarayıcı UA
 #   doh_url: "https://1.1.1.1/dns-query"
 #   verify_anonymity: true              # tarama öncesi gerçekten Tor'dan çıkıldığını doğrula

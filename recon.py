@@ -106,12 +106,18 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  len(hosts), probe_workers)
         requests.packages.urllib3.disable_warnings()
         session = make_session(retries=2, backoff=0.5, pool_size=probe_workers * 2,
-                               user_agent=user_agent, proxy=proxy, cancel_event=cancel_event)
+                               user_agent=user_agent, proxy=proxy, cancel_event=cancel_event,
+                               connect_retries=0 if proxy else None)
         for res in run_concurrent(lambda h: probe_host(session, h, proxy, api_docs, wellknown,
                                                        cancel_event=cancel_event), hosts,
                                   max_workers=probe_workers, desc="probe", logger=log,
                                   cancel_event=cancel_event):
             live_by_host[res["host"]] = res
+        for scheme in ("https", "http"):
+            n = sum(1 for r in live_by_host.values() if r[scheme].get("status") == "TIMEOUT")
+            if n >= 5 and n > 0.8 * len(live_by_host):
+                log.warning("  [!] %s: %d/%d host zaman aşımı — ağ/Tor yolu sorunlu olabilir, "
+                            "sonuçlar eksik olabilir.", scheme.upper(), n, len(live_by_host))
 
     # Shodan InternetDB (pasif): çözülen IP'lerde açık port / bilinen CVE
     shodan_by_host: dict[str, dict] = {}

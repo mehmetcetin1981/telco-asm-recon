@@ -19,6 +19,7 @@ import random
 import re
 import socket
 import string
+import time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -33,6 +34,15 @@ API_KEYWORDS = tuple(CONFIG["api_keywords"])
 COUNTRY_MAP = CONFIG["country_map"]
 # Grup/ilişkili ASN eşleştirmeleri: {ana_asn: [ilişkili_asn, ...]} (config.yaml'dan)
 DEFAULT_RELATED_ASNS: dict[int, list[int]] = {int(k): v for k, v in CONFIG["related_asns"].items()}
+
+
+# Aynı ülke tekrar sorulunca PeeringDB'ye gidilmez (istek sınırı ~2/saat). Bellekte tutulur.
+OPERATOR_CACHE_SEC = 24 * 3600
+_OPERATOR_CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+class OperatorLookupError(RuntimeError):
+    """PeeringDB'den operatör listesi alınamadı (engelleme, zaman aşımı...)."""
 
 
 class ReconEngine:
@@ -61,6 +71,15 @@ class ReconEngine:
         ua = user_agent or (GENERIC_UA if proxy else DEFAULT_UA)
         self.session = make_session(retries=3, backoff=1.2, user_agent=ua, proxy=proxy,
                                     cancel_event=cancel_event)
+        # PeeringDB: retry yok (429'da ~1 saatlik Retry-After veriyor; beklemek yerine
+        # sebebi bildir). Doğrudan yedek oturum yalnız config izin verirse kurulur.
+        self.peeringdb_session = make_session(retries=0, user_agent=ua, proxy=proxy,
+                                              cancel_event=cancel_event)
+        self.peeringdb_fallback = None
+        if proxy and (CONFIG.get("network") or {}).get("peeringdb_direct_fallback"):
+            self.peeringdb_fallback = make_session(retries=0, user_agent=ua,
+                                                   cancel_event=cancel_event)
+        self.peeringdb_used_direct = False
 
     def _cancelled(self) -> bool:
         return self.cancel_event is not None and self.cancel_event.is_set()
@@ -92,28 +111,74 @@ class ReconEngine:
             "prefixes4_declared": item.get("info_prefixes4", 0),
         }
 
+    def _peeringdb_data(self, path: str) -> list[dict]:
+        """PeeringDB API sorgusu; hatada gerçek sebebi taşıyan OperatorLookupError atar."""
+        def get(session):
+            try:
+                return session.get(f"https://www.peeringdb.com/api/{path}", timeout=30)
+            except requests.RequestException as exc:
+                raise OperatorLookupError(
+                    f"PeeringDB'ye ulaşılamadı ({type(exc).__name__})") from exc
+
+        resp = get(self.peeringdb_fallback if self.peeringdb_used_direct else self.peeringdb_session)
+        if resp.status_code == 403 and self.peeringdb_fallback and not self.peeringdb_used_direct:
+            self.log.warning("PeeringDB Tor/proxy'yi engelledi; YALNIZ operatör listesi doğrudan "
+                             "alınıyor (PeeringDB gerçek IP'yi görür).")
+            self.peeringdb_used_direct = True
+            resp = get(self.peeringdb_fallback)
+        if resp.status_code == 403 and self.proxy and not self.peeringdb_used_direct:
+            raise OperatorLookupError(
+                "PeeringDB bu Tor/proxy çıkışını engelledi (403). Engellenince yalnız operatör "
+                "listesini doğrudan almak için config.yaml: network.peeringdb_direct_fallback: "
+                "true (PeeringDB gerçek IP'nizi görür).")
+        if resp.status_code == 429:
+            wait = str(resp.headers.get("Retry-After", ""))
+            when = f"yaklaşık {int(wait) // 60 + 1} dakika" if wait.isdigit() else "biraz"
+            raise OperatorLookupError(f"PeeringDB istek sınırı aşıldı (429); {when} sonra deneyin.")
+        if resp.status_code != 200:
+            raise OperatorLookupError(f"PeeringDB hata döndürdü (HTTP {resp.status_code}).")
+        try:
+            return resp.json().get("data", [])
+        except (ValueError, AttributeError) as exc:
+            raise OperatorLookupError("PeeringDB yanıtı okunamadı.") from exc
+
     def _fetch_country_operators(self, country_code: str) -> list[dict]:
         """
         PeeringDB /net nesnesinde ülke alanı YOKTUR; bu yüzden ?country= filtresi
         yoksayılır (tüm kayıtları döndürür). Doğru yol: önce /org?country=XX ile
         kuruluşları, sonra /net?org_id__in=... ile onların ASN'lerini çekmek.
         """
-        orgs = safe_get_json(self.session, f"https://www.peeringdb.com/api/org?country={country_code}")
-        org_data = (orgs or {}).get("data", [])
+        org_data = self._peeringdb_data(f"org?country={country_code}")
         if not org_data:
             return []
         ids = ",".join(str(o["id"]) for o in org_data if o.get("id"))
-        nets = safe_get_json(self.session, f"https://www.peeringdb.com/api/net?org_id__in={ids}")
-        return [op for item in (nets or {}).get("data", []) if (op := self._build_op(item))]
+        nets = self._peeringdb_data(f"net?org_id__in={ids}")
+        return [op for item in nets if (op := self._build_op(item))]
 
-    def find_operators_peeringdb(self, query: str) -> list[dict]:
+    def find_operators_peeringdb(self, query: str, raise_errors: bool = False) -> list[dict]:
+        """Operatörleri bulur. Hata loglanır ve [] döner; raise_errors ile çağırana iletilir."""
+        key = query.strip().lower()
+        hit = _OPERATOR_CACHE.get(key)
+        if hit and time.monotonic() - hit[0] < OPERATOR_CACHE_SEC:
+            return [dict(o) for o in hit[1]]
+        try:
+            ops = self._find_operators(query)
+            if ops:
+                _OPERATOR_CACHE[key] = (time.monotonic(), [dict(o) for o in ops])
+            return ops
+        except OperatorLookupError as exc:
+            if raise_errors:
+                raise
+            self.log.error("%s", exc)
+            return []
+
+    def _find_operators(self, query: str) -> list[dict]:
         country_code = self.resolve_country_code(query)
         if country_code:
             return self._fetch_country_operators(country_code)
 
-        url = f"https://www.peeringdb.com/api/net?name__contains={requests.utils.quote(query.strip())}"
-        payload = safe_get_json(self.session, url)
-        return [op for item in (payload or {}).get("data", []) if (op := self._build_op(item))]
+        nets = self._peeringdb_data(f"net?name__contains={requests.utils.quote(query.strip())}")
+        return [op for item in nets if (op := self._build_op(item))]
 
     def fetch_announced_prefixes(self, asn: int) -> dict:
         url = f"https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}"
