@@ -99,6 +99,7 @@ telco-asm-panel --host 0.0.0.0 --port 8765          # ya da: docker compose up -
 |----|------|----------|
 | `GET /api/health` | **hayır** | `{status, service, api_version, auth}` — sağlık kontrolü |
 | `GET /api/operators?country=..` | evet | Operatör/ASN keşfi (Tor: `&tor=1`) |
+| `GET /api/network[?tor=1]` | evet | Anonimlik durumu (Tor doğrulaması, çıkış IP'si) |
 | `POST /api/scan` · `GET /api/job?id=..` · `POST /api/cancel` | evet | Tarama başlat/durum/iptal |
 | `GET /api/inventory[?label=..]` | evet | Kalıcı envanter + değişiklikler + CAMARA |
 | `GET /api/files` · `POST /api/delete` | evet | Çıktı dosyaları |

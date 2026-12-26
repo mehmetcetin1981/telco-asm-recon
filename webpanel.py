@@ -31,7 +31,8 @@ from urllib.parse import parse_qs, urlparse
 import inventory
 from auto_probe import ReconEngine
 from recon import _write_csv, _write_dashboard, _write_json, build_slim_assets, scan_assets
-from recon_common import GENERIC_UA, make_session, resolve_proxy, verify_anonymity
+from recon_common import (GENERIC_UA, CancelToken, make_session, resolve_proxy, run_one,
+                          verify_anonymity)
 from recon_config import CONFIG
 
 API_VERSION = "1.0"
@@ -53,6 +54,23 @@ _LOCAL = {"127.0.0.1", "localhost", "::1"}
 def _bind_refused(host: str, token: str | None) -> bool:
     """Fail-closed: localhost dışı bind + token yoksa True (başlatma reddedilir)."""
     return host not in _LOCAL and not token
+
+
+def _effective_network(proxy: str | None = None, tor: bool = False) -> tuple[str | None, str | None]:
+    """
+    İstek + config'ten etkin (proxy, user_agent). CLI'daki resolve_network ile aynı
+    öncelik: config.yaml'daki network.tor/proxy bir TABANDIR — istekte tor kapalı
+    gelse bile anonim mod kapanmaz (gerçek IP kazara sızmasın).
+    """
+    net = CONFIG.get("network") or {}
+    eff = resolve_proxy((proxy or "").strip() or net.get("proxy") or None,
+                        tor=bool(tor or net.get("tor", False)))
+    return eff, net.get("user_agent") or (GENERIC_UA if eff else None)
+
+
+def _anonymity_forced() -> bool:
+    """Anonim mod config.yaml ile zorunlu kılınmış mı?"""
+    return _effective_network()[0] is not None
 
 
 def _auth_ok(header: str | None) -> bool:
@@ -108,21 +126,28 @@ def _run_job(job_id: str, params: dict):
     wellknown = bool(params.get("wellknown", False))
     shodan = bool(params.get("shodan", True))
     tor = bool(params.get("tor", False))
-    proxy = resolve_proxy((params.get("proxy") or "").strip() or None, tor=tor)
-    user_agent = GENERIC_UA if proxy else None  # anonim modda jenerik tarayıcı UA
+    proxy, user_agent = _effective_network(params.get("proxy"), tor)
     cancel = job["cancel"]
     log = logging.getLogger("recon")
 
-    with _SCAN_LOCK:
+    # Önceki tarama sürerken sıradaki iş de durdurulabilsin.
+    while not _SCAN_LOCK.acquire(timeout=0.2):
+        if cancel.is_set():
+            job["status"] = "cancelled"
+            return
+    try:
         _CURRENT["log"] = job["log"]
         try:
             job["status"] = "running"
             # Anonimlik: proxy/tor verildiyse tarama ÖNCESİ gerçekten oradan
             # çıkıldığını doğrula (fail-closed) — IsTor=false ise gerçek IP sızmasın.
             if proxy:
-                log.info("[*] Anonimlik doğrulanıyor (%s)...", proxy)
-                sess = make_session(user_agent=user_agent, proxy=proxy)
-                ok, exit_ip = verify_anonymity(sess, log)
+                log.info("[*] Anonimlik doğrulanıyor (%s)...", proxy.split("@")[-1])
+                sess = make_session(user_agent=user_agent, proxy=proxy, cancel_event=cancel)
+                ok, exit_ip = run_one(lambda: verify_anonymity(sess, log), cancel, (False, ""))
+                if cancel.is_set():
+                    job["status"] = "cancelled"
+                    return
                 if not ok:
                     job["log"].append(
                         "[x] Anonimlik DOĞRULANAMADI — Tor/proxy çalışmıyor olabilir "
@@ -176,6 +201,8 @@ def _run_job(job_id: str, params: dict):
             job["log"].append(f"HATA: {exc}")
         finally:
             _CURRENT["log"] = None
+    finally:
+        _SCAN_LOCK.release()
 
 
 # --- HTTP handler ------------------------------------------------------------
@@ -228,18 +255,33 @@ class Handler(BaseHTTPRequestHandler):
             # Anonimlik: Tor/proxy seçiliyse operatör keşfi de (PeeringDB) oradan
             # gitsin — aksi halde gerçek IP PeeringDB'ye sızar.
             tor = qs.get("tor", ["0"])[0] in ("1", "true", "on")
-            proxy = resolve_proxy((qs.get("proxy", [""])[0]).strip() or None, tor=tor)
-            ua = GENERIC_UA if proxy else None
+            proxy, ua = _effective_network(qs.get("proxy", [""])[0], tor)
             ops = ReconEngine(proxy=proxy, user_agent=ua).find_operators_peeringdb(country)
             ops.sort(key=lambda o: (o["name"] or "").lower())
             return self._json({"operators": ops})
+        if u.path == "/api/network":
+            # Anonimlik durumu. Dışarı istek yalnız ?tor=1 ile atılır (çıkış
+            # doğrulaması); parametresiz çağrı anında ayarı döndürür. Proxy URL'si (parola içerebilir) dönmez.
+            tor = parse_qs(u.query).get("tor", ["0"])[0] in ("1", "true", "on")
+            proxy, ua = _effective_network(tor=tor)
+            data = {"forced": _anonymity_forced(), "anonymous": bool(proxy),
+                    "verified": None, "exit_ip": None}
+            if tor:
+                try:
+                    ok, ip = verify_anonymity(make_session(user_agent=ua, proxy=proxy))
+                except RuntimeError:  # PySocks eksik
+                    ok, ip = False, ""
+                data.update(verified=ok, exit_ip=ip or None)
+            return self._json(data)
         if u.path == "/api/job":
             jid = parse_qs(u.query).get("id", [""])[0]
             job = JOBS.get(jid)
             if not job:
                 return self._json({"error": "iş bulunamadı"}, 404)
             return self._json({"status": job["status"], "log": job["log"],
-                               "result": job.get("result"), "error": job.get("error")})
+                               "result": job.get("result"), "error": job.get("error"),
+                               "cancelling": job["cancel"].is_set(),
+                               "inflight": job["cancel"].inflight})
         if u.path == "/api/inventory":
             qs = parse_qs(u.query)
             label = (qs.get("label", [""])[0]).strip() or None
@@ -294,7 +336,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "operatör seçilmedi"}, 400)
             jid = uuid.uuid4().hex[:12]
             JOBS[jid] = {"status": "queued", "log": [], "result": None,
-                         "cancel": threading.Event()}
+                         "cancel": CancelToken()}
             threading.Thread(target=_run_job, args=(jid, params), daemon=True).start()
             return self._json({"job_id": jid})
         if u.path == "/api/cancel":
@@ -307,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
             if not job:
                 return self._json({"error": "iş bulunamadı"}, 404)
             job["cancel"].set()
-            job["log"].append("[*] Durdurma istendi — mevcut adım bitince duracak...")
+            job["log"].append("[*] Durdurma istendi — yeni istek başlatılmıyor...")
             return self._json({"ok": True})
         if u.path == "/api/delete":
             length = int(self.headers.get("Content-Length", 0))
@@ -503,7 +545,8 @@ INDEX_HTML = r"""<!doctype html><html lang="tr"><head><meta charset="utf-8">
     <button class="tab" data-tab="envanter" onclick="setTab('envanter')">Envanter <span class="badge" id="invCount" style="display:none">0</span></button>
     <button class="tab" data-tab="gecmis" onclick="setTab('gecmis')">Geçmiş <span class="badge" id="histCount" style="display:none">0</span></button>
   </div>
-  <span class="status"><span class="d"></span> 127.0.0.1 · yalnız yerel</span>
+  <span class="status" id="netStatus" role="status"><span class="d"></span> <span id="netText">Ağ durumu…</span></span>
+  <span class="status" style="margin-left:0"><span class="d"></span> 127.0.0.1 · yalnız yerel</span>
 </div>
 
 <main>
@@ -638,7 +681,26 @@ function setTab(name){
 
 function upActive(){ $('#warnActive').style.display=($('#apiDocs').checked||$('#wellknown').checked)?'flex':'none'; }
 $('#apiDocs').onchange=upActive; $('#wellknown').onchange=upActive;
-$('#tor').onchange=()=>{ $('#warnTor').style.display=$('#tor').checked?'flex':'none'; };
+// Üst çubuk: trafiğin Tor'dan mı gerçek IP'den mi çıkacağını gösterir.
+let NETSEQ=0;
+async function refreshNet(){
+  const seq=++NETSEQ, dot=$('#netStatus .d'), on=$('#tor').checked;
+  const show=(color,txt)=>{ dot.style.background=color; $('#netText').textContent=txt; };
+  $('#warnTor').style.display=on?'flex':'none';
+  show('var(--mut2)', on?'Tor doğrulanıyor…':'Ağ durumu…');
+  try{
+    const r=await fetch('/api/network'+(on?'?tor=1':'')); const d=await r.json();
+    if(seq!==NETSEQ) return;  // bu arada kutu değişti; eski yanıtı yok say
+    if(!r.ok) throw new Error(d.error||r.status);
+    if(d.forced){ $('#tor').checked=true; $('#tor').disabled=true;
+      $('#tor').parentElement.title='config.yaml ile zorunlu';
+      if(!on) return refreshNet(); }  // kutuyu hemen kilitle, sonra çıkışı doğrula
+    if(!d.anonymous) show('var(--warn)','Tor kapalı · gerçek IP');
+    else if(d.verified) show('var(--ok)','Tor açık · çıkış '+d.exit_ip);
+    else show('var(--bad)','Tor doğrulanamadı');
+  }catch(e){ if(seq===NETSEQ) show('var(--bad)','Ağ durumu alınamadı'); }
+}
+$('#tor').onchange=refreshNet; refreshNet();
 
 $('#btnOps').onclick=async()=>{
   const c=$('#country').value.trim(); if(!c)return;
@@ -694,14 +756,26 @@ function setStatus(st,txt){
 async function poll(jid){
   const r=await fetch('/api/job?id='+jid); const d=await r.json();
   $('#log').textContent=(d.log||[]).join('\n'); $('#log').scrollTop=1e9;
-  if(d.status==='running'||d.status==='queued') setStatus(d.status);
+  if(d.status==='running'||d.status==='queued')
+    setStatus(d.status, d.cancelling?`Durduruluyor… ${d.inflight} istek bekleniyor`:undefined);
   if(d.status==='done'||d.status==='cancelled'){
     setStatus(d.status); if(d.result) render(d.result);
-    $('#btnScan').disabled=false; $('#btnStop').disabled=true; CURJOB=null; return;
+    $('#btnScan').disabled=false; $('#btnStop').disabled=true; CURJOB=null;
+    if(d.status==='cancelled') drain(jid,d);
+    return;
   }
   if(d.status==='error'){ setStatus('error','Hata: '+(d.error||'bilinmiyor'));
     $('#btnScan').disabled=false; $('#btnStop').disabled=true; CURJOB=null; return; }
-  setTimeout(()=>poll(jid),1500);
+  setTimeout(()=>poll(jid),d.cancelling?300:1500);
+}
+// İptalden sonra arkada kapanan istekleri gösterir (yeni tarama başlarsa bırakır).
+async function drain(jid,d){
+  while(!CURJOB && !$('#btnScan').disabled){
+    if(!d.inflight){ setStatus('cancelled'); return; }
+    setStatus('cancelled',`İptal edildi (kısmi sonuç) · arkada ${d.inflight} istek kapanıyor`);
+    await new Promise(r=>setTimeout(r,1000));
+    try{ d=await (await fetch('/api/job?id='+jid)).json(); }catch(e){ return; }
+  }
 }
 
 function apiBadge(L){

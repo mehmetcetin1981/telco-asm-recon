@@ -41,6 +41,7 @@ score:
 # --- Ağ / anonimlik --------------------------------------------------------
 # Tüm trafiği (OSINT + HTTP probe + TLS + DNS/DoH) bir proxy'den geçirip kaynak
 # IP'yi gizler. CLI'de --tor / --proxy ile de verilebilir (CLI config'i ezer).
+# Web panel de buna uyar: burada açıksa paneldeki Tor kutusu kilitli-açık gelir.
 # network:
 #   proxy: "socks5h://127.0.0.1:9050"   # Tor. Boş = doğrudan bağlantı.
 #   tor: false                          # true + proxy boş -> socks5h://127.0.0.1:9050

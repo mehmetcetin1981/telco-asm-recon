@@ -144,7 +144,8 @@ def _parse_cert(cert: dict, tls_ver: str) -> dict:
     }
 
 
-def grab_tls(host: str, port: int = 443, timeout: int = 5, proxy: str | None = None) -> dict | None:
+def grab_tls(host: str, port: int = 443, timeout: int = 5, proxy: str | None = None,
+             cancel_event=None) -> dict | None:
     """
     HTTPS sertifika özeti. Python getpeercert() yalnızca DOĞRULANMIŞ
     bağlantıda ayrıştırılmış sertifika döndürür; bu yüzden önce doğrulamalı
@@ -154,6 +155,8 @@ def grab_tls(host: str, port: int = 443, timeout: int = 5, proxy: str | None = N
     proxy verilirse ham TLS soketi de SOCKS/HTTP proxy'den (uzak DNS ile) geçer;
     böylece sertifika çekerken bile kaynak IP ve DNS sızmaz.
     """
+    if cancel_event is not None and cancel_event.is_set():
+        return None
     # 1) Doğrulamalı: tam sertifika alanları
     try:
         ctx = ssl.create_default_context()
@@ -165,6 +168,8 @@ def grab_tls(host: str, port: int = 443, timeout: int = 5, proxy: str | None = N
     except Exception:
         return None
 
+    if cancel_event is not None and cancel_event.is_set():
+        return {"verify_error": verify_err}
     # 2) Doğrulamasız: sürüm + hata notu (alanlar boş kalır)
     try:
         ctx = ssl.create_default_context()
@@ -315,10 +320,10 @@ def classify_api(host: str, scheme_results: dict) -> dict:
 
 
 def probe_host(session: requests.Session, host: str, proxy: str | None = None,
-               api_docs: bool = False, wellknown: bool = False) -> dict:
+               api_docs: bool = False, wellknown: bool = False, cancel_event=None) -> dict:
     https = probe_scheme(session, "https", host)
     http = probe_scheme(session, "http", host)
-    tls = grab_tls(host, proxy=proxy) if isinstance(https.get("status"), int) else None
+    tls = grab_tls(host, proxy=proxy, cancel_event=cancel_event) if isinstance(https.get("status"), int) else None
     is_live = isinstance(https.get("status"), int) or isinstance(http.get("status"), int)
     api = classify_api(host, {"https": https, "http": http}) if is_live else {
         "verdict": "-", "confidence": "-", "gateway": None, "signals": []}

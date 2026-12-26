@@ -76,11 +76,12 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                 camara_archive: bool = False) -> tuple[list[dict], list[dict]]:
     """Keşif + canlılık + skorlamayı çalıştırır; (report, scored) döner. Dosya yazmaz.
     Web panel ve CLI pipeline'ı bu çekirdeği paylaşır.
-    cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur.
+    cancel_event (threading.Event) set edilirse iş mümkün olan en erken noktada durur;
+    yoldaki istekler beklenmez.
     proxy verilirse tüm trafik (keşif + DNS/DoH + probe + TLS) o proxy'den geçer."""
     log = setup_logging(verbose)
     engine = ReconEngine(dns_workers=dns_workers, verbose=verbose,
-                         proxy=proxy, user_agent=user_agent)
+                         proxy=proxy, user_agent=user_agent, cancel_event=cancel_event)
     if operators is None:
         operators = engine.find_operators_peeringdb(query)
         log.info("PeeringDB kayıt: %d | İşlenecek: %d", len(operators), min(len(operators), max_ops))
@@ -93,7 +94,7 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
         if cancel_event is not None and cancel_event.is_set():
             log.info("Tarama iptal edildi (operatör sırası).")
             break
-        report.append(engine.process_operator(op, max_subs, cancel_event=cancel_event))
+        report.append(engine.process_operator(op, max_subs))
 
     candidates = collect_candidates(report)
     log.info("Toplam %d aday host (wildcard elendi).", len(candidates))
@@ -105,8 +106,9 @@ def scan_assets(query: str, max_ops: int, max_subs: int, dns_workers: int,
                  len(hosts), probe_workers)
         requests.packages.urllib3.disable_warnings()
         session = make_session(retries=2, backoff=0.5, pool_size=probe_workers * 2,
-                               user_agent=user_agent, proxy=proxy)
-        for res in run_concurrent(lambda h: probe_host(session, h, proxy, api_docs, wellknown), hosts,
+                               user_agent=user_agent, proxy=proxy, cancel_event=cancel_event)
+        for res in run_concurrent(lambda h: probe_host(session, h, proxy, api_docs, wellknown,
+                                                       cancel_event=cancel_event), hosts,
                                   max_workers=probe_workers, desc="probe", logger=log,
                                   cancel_event=cancel_event):
             live_by_host[res["host"]] = res

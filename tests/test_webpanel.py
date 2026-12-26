@@ -78,3 +78,38 @@ def test_rate_limit_window():
     finally:
         webpanel.RATE_PER_MIN = 120
         webpanel._RATE.clear()
+
+
+# --- Tor/proxy: config.yaml tabanı ---
+def test_config_tor_applies_when_request_omits_it(monkeypatch):
+    monkeypatch.setitem(webpanel.CONFIG, "network", {"tor": True})
+    assert webpanel._effective_network() == ("socks5h://127.0.0.1:9050", webpanel.GENERIC_UA)
+    assert webpanel._effective_network("", False)[0] == "socks5h://127.0.0.1:9050"
+    assert webpanel._anonymity_forced() is True
+
+
+def test_config_proxy_and_ua_apply(monkeypatch):
+    monkeypatch.setitem(webpanel.CONFIG, "network",
+                        {"proxy": "http://127.0.0.1:8080", "user_agent": "X"})
+    assert webpanel._effective_network() == ("http://127.0.0.1:8080", "X")
+
+
+def test_direct_when_config_and_request_off(monkeypatch):
+    monkeypatch.setitem(webpanel.CONFIG, "network", {"proxy": "", "tor": False})
+    assert webpanel._effective_network() == (None, None)
+    assert webpanel._effective_network(tor=True)[0] == "socks5h://127.0.0.1:9050"
+    assert webpanel._anonymity_forced() is False
+
+
+def test_scan_aborts_when_config_tor_unverified(monkeypatch):
+    """config tor açık + doğrulama başarısız -> istek tor=false dese de tarama yok."""
+    monkeypatch.setitem(webpanel.CONFIG, "network", {"tor": True})
+    monkeypatch.setattr(webpanel, "make_session", lambda **k: None)
+    monkeypatch.setattr(webpanel, "verify_anonymity", lambda *a: (False, ""))
+    called = []
+    monkeypatch.setattr(webpanel, "scan_assets", lambda *a, **k: called.append(1))
+    monkeypatch.setitem(webpanel.JOBS, "t", {"status": "queued", "log": [], "result": None,
+                                             "cancel": webpanel.CancelToken()})
+    webpanel._run_job("t", {"operators": [{"asn": 1}], "tor": False})
+    assert webpanel.JOBS["t"]["status"] == "error"
+    assert not called

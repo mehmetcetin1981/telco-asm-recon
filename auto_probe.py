@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 import requests
 
 from recon_common import (add_network_args, make_session, resolve_doh, resolve_network,
-                          run_concurrent, safe_get_json, setup_logging)
+                          run_concurrent, run_one, safe_get_json, setup_logging)
 from recon_config import CONFIG
 
 # Yapılandırmadan (config.yaml üstüne biner) — bkz. recon_config.py
@@ -45,7 +45,9 @@ class ReconEngine:
         proxy: str | None = None,
         user_agent: str | None = None,
         doh_url: str | None = None,
+        cancel_event=None,
     ):
+        self.cancel_event = cancel_event
         self.extra_related_asns = extra_related_asns or []
         self.ip_asn_cache: dict[str, list[str]] = {}
         self.dns_workers = dns_workers
@@ -57,7 +59,11 @@ class ReconEngine:
         self.doh_url = doh_url or CONFIG.get("network", {}).get("doh_url", "https://1.1.1.1/dns-query")
         from recon_common import DEFAULT_UA, GENERIC_UA
         ua = user_agent or (GENERIC_UA if proxy else DEFAULT_UA)
-        self.session = make_session(retries=3, backoff=1.2, user_agent=ua, proxy=proxy)
+        self.session = make_session(retries=3, backoff=1.2, user_agent=ua, proxy=proxy,
+                                    cancel_event=cancel_event)
+
+    def _cancelled(self) -> bool:
+        return self.cancel_event is not None and self.cancel_event.is_set()
 
     # ------------------------------------------------------------------ #
     # Operatör / ASN / prefix keşfi
@@ -111,7 +117,7 @@ class ReconEngine:
 
     def fetch_announced_prefixes(self, asn: int) -> dict:
         url = f"https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS{asn}"
-        payload = safe_get_json(self.session, url)
+        payload = run_one(lambda: safe_get_json(self.session, url), self.cancel_event)
         if not payload:
             return {"ipv4": [], "ipv6": []}
 
@@ -217,7 +223,8 @@ class ReconEngine:
         errors: list[str] = []
 
         for name, subs, err in run_concurrent(
-            lambda fn: fn(domain), sources, max_workers=self.source_workers
+            lambda fn: fn(domain), sources, max_workers=self.source_workers,
+            cancel_event=self.cancel_event,
         ):
             per_source[name] = len(subs)
             all_subs |= subs
@@ -232,7 +239,7 @@ class ReconEngine:
         if ip_str in self.ip_asn_cache:
             return self.ip_asn_cache[ip_str]
         url = f"https://stat.ripe.net/data/network-info/data.json?resource={ip_str}"
-        payload = safe_get_json(self.session, url, timeout=15)
+        payload = run_one(lambda: safe_get_json(self.session, url, timeout=15), self.cancel_event)
         asns = [str(a) for a in (payload or {}).get("data", {}).get("asns", [])]
         self.ip_asn_cache[ip_str] = asns
         return asns
@@ -278,8 +285,11 @@ class ReconEngine:
         """
         wildcard: set[str] = set()
         for _ in range(samples):
+            if self._cancelled():
+                break
             rnd = "".join(random.choices(string.ascii_lowercase + string.digits, k=20))
-            wildcard |= set(self.resolve_host(f"{rnd}.{domain}"))
+            wildcard |= set(run_one(lambda: self.resolve_host(f"{rnd}.{domain}"),
+                                    self.cancel_event, default=[]))
         if wildcard:
             self.log.warning("  [!] Wildcard DNS tespit edildi (%s): %s",
                              domain, ", ".join(sorted(wildcard)))
@@ -327,7 +337,7 @@ class ReconEngine:
     # ------------------------------------------------------------------ #
     # Ana akış
     # ------------------------------------------------------------------ #
-    def process_operator(self, op: dict, max_subdomains: int, cancel_event=None) -> dict:
+    def process_operator(self, op: dict, max_subdomains: int) -> dict:
         asn, name = op["asn"], op["name"]
         domain = self.extract_root_domain(op["website"])
         self.log.info("-" * 60)
@@ -370,7 +380,7 @@ class ReconEngine:
             for host, ips in run_concurrent(
                 lambda h: (h, self.resolve_host(h)), ordered,
                 max_workers=self.dns_workers, desc="DNS", logger=self.log,
-                cancel_event=cancel_event,
+                cancel_event=self.cancel_event,
             ):
                 resolved_map[host] = ips
 
@@ -379,6 +389,8 @@ class ReconEngine:
                 info = self.analyze_subdomain(host, domain, primary_v4, primary_v6,
                                               related_prefixes_by_asn, resolved_map.get(host, []),
                                               wildcard_ips)
+                if self._cancelled():
+                    break  # yarım kalan ASN sorgusu yanlış sınıflandırma üretmesin
                 sub_results.append(info)
                 if info["resolved_ips"]:
                     tag = ("WILDCARD" if info["is_wildcard"]

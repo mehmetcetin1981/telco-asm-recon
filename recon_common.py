@@ -6,8 +6,11 @@ bu modülü paylaşır.
 from __future__ import annotations
 
 import logging
+import queue
 import socket
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from typing import Callable, Iterable, Iterator, TypeVar
 from urllib.parse import urlparse
 
@@ -27,6 +30,32 @@ DEFAULT_UA = "SS7Secure-AutoProbe/3.0 (+https://ss7secure.com)"
 # Anonim modda kimlik açığa çıkmasın diye jenerik tarayıcı UA
 GENERIC_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+
+# --------------------------------------------------------------------------- #
+# İptal
+# --------------------------------------------------------------------------- #
+class ScanCancelled(Exception):
+    """Tarama durduruldu; yeni ağ isteği başlatılmaz."""
+
+
+class CancelToken(threading.Event):
+    """İptal işareti + o an çalışan görev sayısı (`inflight`)."""
+
+    def __init__(self):
+        super().__init__()
+        self._lock = threading.Lock()
+        self.inflight = 0
+
+    @contextmanager
+    def track(self):
+        with self._lock:
+            self.inflight += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self.inflight -= 1
 
 
 # --------------------------------------------------------------------------- #
@@ -191,6 +220,7 @@ def make_session(
     user_agent: str = DEFAULT_UA,
     pool_size: int = 50,
     proxy: str | None = None,
+    cancel_event=None,
 ) -> requests.Session:
     """
     429/5xx durumlarında otomatik retry + exponential backoff yapan,
@@ -200,13 +230,39 @@ def make_session(
 
     proxy verilirse (örn. 'socks5h://127.0.0.1:9050') tüm HTTP(S) istekleri
     o proxy'den geçer; socks5h'de DNS de uzaktan (proxy üzerinden) çözülür.
+
+    cancel_event verilirse; set edildikten sonra yeni istek, yönlendirme ya da
+    yeniden deneme başlamaz (ScanCancelled), retry beklemeleri hemen kesilir.
     """
+    def check_cancel():
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCancelled("tarama durduruldu")
+
+    class _Retry(Retry):
+        def increment(self, *args, **kwargs):
+            check_cancel()
+            return super().increment(*args, **kwargs)
+
+        def sleep(self, response=None):
+            if cancel_event is None:
+                return super().sleep(response)
+            delay = None
+            if self.respect_retry_after_header and response is not None:
+                delay = self.get_retry_after(response)
+            cancel_event.wait(delay or self.get_backoff_time())
+            check_cancel()
+
+    class _Adapter(HTTPAdapter):
+        def send(self, *args, **kwargs):  # her yönlendirme adımı da buradan geçer
+            check_cancel()
+            return super().send(*args, **kwargs)
+
     session = requests.Session()
     session.headers.update({"User-Agent": user_agent})
     if proxy:
         session.proxies.update({"http": proxy, "https": proxy})
 
-    retry_cfg = Retry(
+    retry_cfg = _Retry(
         total=retries,
         connect=retries,
         read=retries,
@@ -222,7 +278,7 @@ def make_session(
     except Exception:
         pass
 
-    adapter = HTTPAdapter(max_retries=retry_cfg, pool_connections=pool_size, pool_maxsize=pool_size)
+    adapter = _Adapter(max_retries=retry_cfg, pool_connections=pool_size, pool_maxsize=pool_size)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     return session
@@ -282,24 +338,46 @@ def run_concurrent(
     tamamlandıkça (sırasız) üretir. İstisnalar yutulmaz; func kendi
     içinde yakalamalı. None dönen sonuçlar atlanır.
 
-    cancel_event verilirse (threading.Event) ve set edilirse; bekleyen görevler
-    iptal edilir ve döngü erken sonlanır (çalışmakta olanlar biter).
+    cancel_event verilir (threading.Event / CancelToken) ve set edilirse; bekleyen
+    görevler iptal edilir ve döngü ~0,2 sn içinde sonlanır. Çalışmakta olanlar
+    BEKLENMEZ: arka planda kendi zaman aşımlarıyla biter, sonuçları atılır.
     """
     items = list(items)
     if not items:
         return
 
+    def cancelled() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
+
+    def task(item):
+        if cancelled():
+            raise ScanCancelled()
+        if isinstance(cancel_event, CancelToken):
+            with cancel_event.track():
+                return func(item)
+        return func(item)
+
     done = 0
     total = len(items)
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(func, it): it for it in items}
-        for fut in as_completed(futures):
-            if cancel_event is not None and cancel_event.is_set():
-                for f in futures:
-                    f.cancel()
+    finished: queue.SimpleQueue = queue.SimpleQueue()
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        futures = {}
+        for it in items:
+            fut = pool.submit(task, it)
+            futures[fut] = it
+            fut.add_done_callback(finished.put)
+        while done < total:
+            try:
+                fut = finished.get(timeout=0.2)  # iptal işaretine sık sık bak
+            except queue.Empty:
+                fut = None
+            if cancelled():
                 if logger:
                     logger.info("  %s: iptal edildi (%d/%d)", desc or "görev", done, total)
                 break
+            if fut is None:
+                continue
             done += 1
             try:
                 result = fut.result()
@@ -311,3 +389,13 @@ def run_concurrent(
                 logger.info("  %s: %d/%d tamam", desc, done, total)
             if result is not None:
                 yield result
+    finally:
+        stop = cancelled()
+        pool.shutdown(wait=not stop, cancel_futures=stop)
+
+
+def run_one(func: Callable[[], R], cancel_event=None, default=None):
+    """Tek bir bloklayan çağrı; iptal gelirse bitmesini beklemeden `default` döner."""
+    if cancel_event is None:
+        return func()
+    return next(run_concurrent(lambda _: func(), [None], 1, cancel_event=cancel_event), default)
